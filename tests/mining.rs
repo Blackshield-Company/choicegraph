@@ -1,0 +1,219 @@
+use crossroads::{
+    DECISION_FORK_FORMAT, FORMAT_VERSION, FormatError, MineError, Outcome, OutcomeStatus, Step,
+    StepKind, TRAJECTORY_FORMAT, Trajectory, common_prefix, mine_pair, preference_pair,
+    preference_pair_jsonl,
+};
+
+fn trajectory(id: &str, status: OutcomeStatus, steps: Vec<Step>) -> Trajectory {
+    Trajectory {
+        format: TRAJECTORY_FORMAT.to_owned(),
+        version: FORMAT_VERSION,
+        task_id: "task-1".to_owned(),
+        trajectory_id: id.to_owned(),
+        steps,
+        outcome: Outcome {
+            status,
+            verified: true,
+            evidence: format!("verified result for {id}"),
+        },
+    }
+}
+
+fn step(kind: StepKind, content: &str) -> Step {
+    Step {
+        kind,
+        content: content.to_owned(),
+    }
+}
+
+fn contrasting_trajectories() -> (Trajectory, Trajectory) {
+    let prefix = vec![
+        step(StepKind::Observation, "The repository has a failing test."),
+        step(StepKind::Action, "Read the failing test."),
+        step(StepKind::Observation, "The parser rejects empty input."),
+    ];
+    let mut success_steps = prefix.clone();
+    success_steps.push(step(StepKind::Action, "Add an empty-input guard."));
+    let mut failure_steps = prefix;
+    failure_steps.push(step(StepKind::Action, "Delete the parser."));
+
+    (
+        trajectory("successful-attempt", OutcomeStatus::Success, success_steps),
+        trajectory("failed-attempt", OutcomeStatus::Failure, failure_steps),
+    )
+}
+
+#[test]
+fn aligns_the_exact_common_prefix() {
+    let (success, failure) = contrasting_trajectories();
+
+    assert_eq!(common_prefix(&success, &failure), 3);
+}
+
+#[test]
+fn extracts_candidate_actions_and_hidden_outcomes_at_the_first_divergence() {
+    let (success, failure) = contrasting_trajectories();
+
+    let fork = mine_pair(&success, &failure).expect("a verified decision fork");
+
+    assert_eq!(fork.format, DECISION_FORK_FORMAT);
+    assert_eq!(fork.version, FORMAT_VERSION);
+    assert_eq!(fork.task_id, "task-1");
+    assert_eq!(fork.fork_id, "task-1@3");
+    assert_eq!(fork.divergence_index, 3);
+    assert_eq!(fork.shared_prefix, success.steps[..3]);
+    assert_eq!(fork.candidates.len(), 2);
+
+    let successful = fork
+        .candidates
+        .iter()
+        .find(|candidate| candidate.trajectory_id == "successful-attempt")
+        .expect("successful candidate");
+    assert_eq!(successful.action, "Add an empty-input guard.");
+    assert_eq!(successful.hidden_outcome, success.outcome);
+
+    let failed = fork
+        .candidates
+        .iter()
+        .find(|candidate| candidate.trajectory_id == "failed-attempt")
+        .expect("failed candidate");
+    assert_eq!(failed.action, "Delete the parser.");
+    assert_eq!(failed.hidden_outcome, failure.outcome);
+}
+
+#[test]
+fn rejects_trajectories_without_a_common_prefix() {
+    let (success, mut failure) = contrasting_trajectories();
+    failure.steps[0] = step(
+        StepKind::Observation,
+        "A completely different initial state.",
+    );
+
+    let error = mine_pair(&success, &failure).expect_err("no shared prefix");
+
+    assert!(matches!(error, MineError::NoCommonPrefix));
+}
+
+#[test]
+fn requires_verified_contrasting_outcomes() {
+    let (success, mut failure) = contrasting_trajectories();
+    failure.outcome.verified = false;
+
+    let error = mine_pair(&success, &failure).expect_err("unverified outcome");
+    assert!(matches!(
+        error,
+        MineError::UnverifiedOutcome { ref trajectory_id } if trajectory_id == "failed-attempt"
+    ));
+
+    let (mut success, failure) = contrasting_trajectories();
+    success.outcome.status = OutcomeStatus::Failure;
+
+    let error = mine_pair(&success, &failure).expect_err("matching outcomes");
+    assert!(matches!(error, MineError::NoContrastingOutcomes));
+}
+
+#[test]
+fn returns_no_fork_when_branches_never_diverge() {
+    let (success, mut failure) = contrasting_trajectories();
+    failure.steps = success.steps.clone();
+
+    let error = mine_pair(&success, &failure).expect_err("identical branches");
+
+    assert!(matches!(error, MineError::NoDecisionDivergence));
+}
+
+#[test]
+fn rejects_a_divergence_that_is_not_between_candidate_actions() {
+    let (success, mut failure) = contrasting_trajectories();
+    failure.steps[3] = step(
+        StepKind::Observation,
+        "The tool returned a different observation.",
+    );
+
+    let error = mine_pair(&success, &failure).expect_err("non-action divergence");
+
+    assert!(matches!(
+        error,
+        MineError::DivergenceIsNotAction { index: 3 }
+    ));
+}
+
+#[test]
+fn rejects_trajectories_from_different_tasks() {
+    let (success, mut failure) = contrasting_trajectories();
+    failure.task_id = "task-2".to_owned();
+
+    let error = mine_pair(&success, &failure).expect_err("task mismatch");
+
+    assert!(matches!(
+        error,
+        MineError::TaskMismatch { ref left, ref right } if left == "task-1" && right == "task-2"
+    ));
+}
+
+#[test]
+fn produces_identical_json_regardless_of_input_order() {
+    let (success, failure) = contrasting_trajectories();
+
+    let forward = mine_pair(&success, &failure).expect("forward fork");
+    let reversed = mine_pair(&failure, &success).expect("reversed fork");
+
+    assert_eq!(forward, reversed);
+    assert_eq!(
+        serde_json::to_string_pretty(&forward).expect("forward JSON"),
+        serde_json::to_string_pretty(&reversed).expect("reversed JSON")
+    );
+    assert_eq!(forward.candidates[0].trajectory_id, "failed-attempt");
+    assert_eq!(forward.candidates[1].trajectory_id, "successful-attempt");
+}
+
+#[test]
+fn trajectory_json_rejects_malformed_and_unsupported_documents() {
+    let error = Trajectory::from_json("{ not valid JSON").expect_err("malformed JSON");
+    assert!(matches!(error, FormatError::MalformedTrajectory(_)));
+
+    let (valid, _) = contrasting_trajectories();
+    let json = serde_json::to_string(&valid).expect("valid trajectory JSON");
+    assert_eq!(
+        Trajectory::from_json(&json).expect("valid trajectory"),
+        valid
+    );
+
+    let mut unsupported = valid.clone();
+    unsupported.version = FORMAT_VERSION + 1;
+    let json = serde_json::to_string(&unsupported).expect("unsupported trajectory JSON");
+    let error = Trajectory::from_json(&json).expect_err("unsupported version");
+    assert!(matches!(
+        error,
+        FormatError::UnsupportedVersion { version: 2, .. }
+    ));
+
+    let mut wrong_format = valid;
+    wrong_format.format = "some-other-format".to_owned();
+    let json = serde_json::to_string(&wrong_format).expect("wrong-format trajectory JSON");
+    let error = Trajectory::from_json(&json).expect_err("wrong format");
+    assert!(matches!(error, FormatError::UnsupportedFormat { .. }));
+}
+
+#[test]
+fn exports_chosen_and_rejected_actions_without_outcome_labels() {
+    let (success, failure) = contrasting_trajectories();
+    let fork = mine_pair(&success, &failure).expect("decision fork");
+
+    let pair = preference_pair(&fork).expect("preference pair");
+    assert_eq!(pair.task_id, "task-1");
+    assert_eq!(pair.fork_id, "task-1@3");
+    assert_eq!(pair.shared_prefix, fork.shared_prefix);
+    assert_eq!(pair.chosen, "Add an empty-input guard.");
+    assert_eq!(pair.rejected, "Delete the parser.");
+
+    let jsonl = preference_pair_jsonl(&pair).expect("preference JSONL");
+    assert_eq!(jsonl.lines().count(), 1);
+    assert!(jsonl.ends_with('\n'));
+    let value: serde_json::Value = serde_json::from_str(&jsonl).expect("JSONL object");
+    assert_eq!(value["chosen"], "Add an empty-input guard.");
+    assert_eq!(value["rejected"], "Delete the parser.");
+    assert!(value.get("candidates").is_none());
+    assert!(value.get("hidden_outcome").is_none());
+    assert!(value.get("outcome").is_none());
+}

@@ -1,0 +1,68 @@
+# Crossroads
+
+Crossroads is an experimental, local-only Rust CLI and library for mining **verified decision forks** from two parallel agent trajectories. It finds the first point where attempts at the same task choose different actions and turns that point into evaluation data or a simple preference pair.
+
+> **Experimental status:** this is a small scaffold, not a complete training platform. It supports pairwise, exact-step alignment only. It does not call models, run benchmarks, train models, or provide ATIF compatibility.
+
+## What works
+
+- Reads the versioned `crossroads.trajectory` JSON format.
+- Requires two attempts at the same task with an exact shared prefix.
+- Requires one verified success and one verified failure.
+- Extracts the first action-to-action divergence into versioned `crossroads.decision-fork` JSON.
+- Preserves both candidate actions and their hidden outcome labels in the fork file.
+- Exports one simple preference-pair JSONL record with a successful `chosen` action and failed `rejected` action; outcome labels are omitted from this export.
+- Produces deterministic output regardless of trajectory argument order.
+- Rejects malformed input, missing common prefixes, non-action divergences, unverified outcomes, matching outcomes, and branches that never diverge.
+
+“Verified” is an input guarantee: Crossroads checks the label and preserves its evidence, but does not independently execute the claimed verification. See [the format documentation](docs/FORMATS.md).
+
+## Mine the included fixtures
+
+From the repository root:
+
+```sh
+cargo run -- mine \
+  fixtures/trajectories/empty-input-success.json \
+  fixtures/trajectories/empty-input-failure.json \
+  --output target/example-fork.json
+```
+
+Export the resulting fork as preference-pair JSONL:
+
+```sh
+cargo run -- export target/example-fork.json --output target/example-pair.jsonl
+```
+
+The two fixtures describe attempts at the same parser task. They share three steps, diverge at zero-based step index `3`, and include verified contrasting outcomes. The fork JSON contains hidden labels for data generation; do not expose that file to an agent being evaluated. The preference JSONL contains only the shared prefix and chosen/rejected actions.
+
+## Library
+
+The crate exposes trajectory and fork models, `common_prefix`, `mine_pair`, `preference_pair`, and deterministic JSONL serialization. The CLI in `src/main.rs` is a thin wrapper around this library.
+
+## Development checks
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+Fixtures and integration tests are local and hermetic. No network service, model provider, or training backend is used.
+
+## Documentation
+
+- [Trajectory, decision-fork, and preference formats](docs/FORMATS.md)
+- [Architecture and current limitations](docs/ARCHITECTURE.md)
+- [Roadmap](docs/ROADMAP.md)
+- [Future OpenShield, AgentBench, Faultline, and ATIF integrations](docs/INTEGRATION.md)
+
+ATIF ingestion/export is a future adapter only; Crossroads does not claim full ATIF compatibility.
+
+## Support Blackshield
+
+If this experiment is useful, you can [support Blackshield](https://buymeacoffee.com/synthalorian).
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).

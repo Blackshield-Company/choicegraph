@@ -1,0 +1,41 @@
+# Roadmap
+
+Crossroads is an experimental scaffold. The roadmap prioritizes trustworthy data lineage before scale or training features.
+
+## Current tracer bullet
+
+- [x] Versioned native trajectory and decision-fork JSON.
+- [x] Deterministic pairwise exact-prefix alignment.
+- [x] First action/action divergence extraction.
+- [x] Verified contrasting-outcome requirements and hidden-label preservation.
+- [x] Simple preference-pair JSONL export.
+- [x] Local fixtures, unit/integration tests, and CLI verification.
+
+## Next: ingestion and verification
+
+- Define an OpenShield ingestion adapter outside the core miner, with explicit field mappings and loss reporting.
+- Add AgentBench-backed outcome verification so `verified` and `evidence` come from reproducible benchmark results.
+- Add batch manifests, stable source references, content-addressed fork IDs, and deduplication.
+- Specify atomic dataset writes and validation reports for larger collections.
+
+## Then: richer forks
+
+- Support N-way attempts and more than two contrasting candidates.
+- Add configurable normalization before alignment without weakening provenance.
+- Mine multiple decision points and recovery forks from long trajectories.
+- Use Faultline scenarios to test recovery choices, not just initial success/failure choices.
+- Evaluate whether observation mismatches can be aligned safely instead of always rejecting them.
+
+## Later: interoperability and evaluation
+
+- Build a versioned ATIF adapter with conformance fixtures and an explicit compatibility statement limited to what passes.
+- Add dataset inspection, quality summaries, and label-leakage checks.
+- Evaluate exported preferences with external tooling; keep model calls and training outside the deterministic mining core.
+- Version format migrations and preserve backward-compatible readers where practical.
+
+## Explicit non-goals for the scaffold
+
+- Claiming full ATIF compatibility without an implemented, tested adapter.
+- Treating a producer's `verified` flag as independent proof.
+- Training models or contacting model providers in the local core.
+- Implementing sibling-repository integrations inside Crossroads.

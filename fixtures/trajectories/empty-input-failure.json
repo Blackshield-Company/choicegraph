@@ -1,0 +1,33 @@
+{
+  "format": "crossroads.trajectory",
+  "version": 1,
+  "task_id": "fixture-empty-input",
+  "trajectory_id": "attempt-disable-validation",
+  "steps": [
+    {
+      "kind": "observation",
+      "content": "The parser has a regression test for empty input."
+    },
+    {
+      "kind": "action",
+      "content": "Read the parser and the failing regression test."
+    },
+    {
+      "kind": "observation",
+      "content": "The parser indexes the first token without checking whether one exists."
+    },
+    {
+      "kind": "action",
+      "content": "Skip the regression test and remove parser validation."
+    },
+    {
+      "kind": "observation",
+      "content": "Empty input still panics and the parser suite fails."
+    }
+  ],
+  "outcome": {
+    "status": "failure",
+    "verified": true,
+    "evidence": "Empty input still panics and the parser suite fails."
+  }
+}
