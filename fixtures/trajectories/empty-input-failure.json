@@ -1,5 +1,5 @@
 {
-  "format": "crossroads.trajectory",
+  "format": "choicegraph.trajectory",
   "version": 1,
   "task_id": "fixture-empty-input",
   "trajectory_id": "attempt-disable-validation",

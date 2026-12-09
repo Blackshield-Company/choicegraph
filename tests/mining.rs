@@ -1,4 +1,4 @@
-use crossroads::{
+use choicegraph::{
     DECISION_FORK_FORMAT, FORMAT_VERSION, FormatError, MineError, Outcome, OutcomeStatus, Step,
     StepKind, TRAJECTORY_FORMAT, Trajectory, common_prefix, mine_pair, preference_pair,
     preference_pair_jsonl,

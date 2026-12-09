@@ -17,11 +17,11 @@ fn output_dir(test_name: &str) -> PathBuf {
 }
 
 fn run_cli(arguments: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_crossroads"))
+    Command::new(env!("CARGO_BIN_EXE_choicegraph"))
         .current_dir(project_root())
         .args(arguments)
         .output()
-        .expect("run crossroads CLI")
+        .expect("run choicegraph CLI")
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn cli_mines_fixtures_and_exports_preference_jsonl() {
         fs::read_to_string(&reversed_fork_path).expect("reversed decision-fork JSON")
     );
     let fork: serde_json::Value = serde_json::from_str(&fork_json).expect("valid fork JSON");
-    assert_eq!(fork["format"], "crossroads.decision-fork");
+    assert_eq!(fork["format"], "choicegraph.decision-fork");
     assert_eq!(fork["version"], 1);
     assert_eq!(fork["task_id"], "fixture-empty-input");
     assert_eq!(fork["divergence_index"], 3);

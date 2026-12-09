@@ -1,16 +1,16 @@
 # Data formats
 
-Crossroads currently has two versioned JSON document formats and one simple JSONL export. Format identifiers and integer versions are mandatory. Version `1` readers reject unknown fields, malformed enum values, other format identifiers, and other versions.
+Choicegraph currently has two versioned JSON document formats and one simple JSONL export. Format identifiers and integer versions are mandatory. Version `1` readers reject unknown fields, malformed enum values, other format identifiers, and other versions.
 
 All JSON is UTF-8. Decision-fork output is deterministic pretty JSON followed by one newline. Preference output is one compact JSON object followed by one newline.
 
-## `crossroads.trajectory` version 1
+## `choicegraph.trajectory` version 1
 
 A trajectory records one attempt at one task.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `format` | string | Exactly `crossroads.trajectory`. |
+| `format` | string | Exactly `choicegraph.trajectory`. |
 | `version` | integer | Exactly `1`. |
 | `task_id` | string | Stable task identity. Both attempts must match exactly. |
 | `trajectory_id` | string | Attempt identity used for provenance and canonical ordering. |
@@ -32,17 +32,17 @@ Each outcome has:
 | `verified` | boolean | Both inputs must set this to `true`. |
 | `evidence` | string | Producer-supplied verification summary, preserved in hidden fork labels. |
 
-Crossroads does not execute or validate the evidence. An ingestion adapter must set `verified` only after its own verification process succeeds.
+Choicegraph does not execute or validate the evidence. An ingestion adapter must set `verified` only after its own verification process succeeds.
 
 The checked-in [`empty-input-success.json`](../fixtures/trajectories/empty-input-success.json) and [`empty-input-failure.json`](../fixtures/trajectories/empty-input-failure.json) files are complete examples.
 
-## `crossroads.decision-fork` version 1
+## `choicegraph.decision-fork` version 1
 
 A decision fork captures the first meaningful choice where two attempts separate.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `format` | string | Exactly `crossroads.decision-fork`. |
+| `format` | string | Exactly `choicegraph.decision-fork`. |
 | `version` | integer | Exactly `1`. |
 | `task_id` | string | Shared task identity. |
 | `fork_id` | string | Deterministic scaffold ID in the form `<task_id>@<divergence_index>`. |
@@ -56,7 +56,7 @@ Each candidate contains `trajectory_id`, `action`, and `hidden_outcome`. `action
 
 ## Preference-pair JSONL
 
-`crossroads export` writes one object per input fork. The current CLI reads one fork and therefore writes one line:
+`choicegraph export` writes one object per input fork. The current CLI reads one fork and therefore writes one line:
 
 ```json
 {"task_id":"fixture-empty-input","fork_id":"fixture-empty-input@3","shared_prefix":[{"kind":"observation","content":"..."}],"chosen":"successful action","rejected":"failed action"}
@@ -76,7 +76,7 @@ The export intentionally has no candidate outcome objects or evidence labels. It
 
 ## Alignment and acceptance rules
 
-For two trajectories, Crossroads applies these rules in order:
+For two trajectories, Choicegraph applies these rules in order:
 
 1. The `task_id` values must match.
 2. Both outcomes must be verified and have contrasting statuses.

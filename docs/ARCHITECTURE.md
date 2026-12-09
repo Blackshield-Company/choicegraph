@@ -2,7 +2,7 @@
 
 ## Scope
 
-Crossroads is a deliberately small tracer-bullet core for turning two parallel attempts into one verified decision fork. It runs locally, performs no model calls, and has no training or external benchmark runtime.
+Choicegraph is a deliberately small tracer-bullet core for turning two parallel attempts into one verified decision fork. It runs locally, performs no model calls, and has no training or external benchmark runtime.
 
 ## Components
 
@@ -49,7 +49,7 @@ The scaffold `fork_id` is derived from the task ID and divergence index. It is d
 
 ## Outcome trust boundary
 
-Outcome verification happens upstream. Crossroads requires `verified: true`, checks for one success and one failure, and preserves evidence, but it cannot prove that tests ran or that evidence is accurate. AgentBench is a possible future verifier, not a current dependency.
+Outcome verification happens upstream. Choicegraph requires `verified: true`, checks for one success and one failure, and preserves evidence, but it cannot prove that tests ran or that evidence is accurate. AgentBench is a possible future verifier, not a current dependency.
 
 Hidden outcome labels remain in decision-fork JSON so exporters can construct preferences. They are omitted from preference JSONL. This separation is a data-flow convention, not a security control.
 

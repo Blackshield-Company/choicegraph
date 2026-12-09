@@ -1,21 +1,21 @@
-# Crossroads
+# Choicegraph
 
-Crossroads is an experimental, local-only Rust CLI and library for mining **verified decision forks** from two parallel agent trajectories. It finds the first point where attempts at the same task choose different actions and turns that point into evaluation data or a simple preference pair.
+Choicegraph is an experimental, local-only Rust CLI and library for mining **verified decision forks** from two parallel agent trajectories. It finds the first point where attempts at the same task choose different actions and turns that point into evaluation data or a simple preference pair.
 
 > **Experimental status:** this is a small scaffold, not a complete training platform. It supports pairwise, exact-step alignment only. It does not call models, run benchmarks, train models, or provide ATIF compatibility.
 
 ## What works
 
-- Reads the versioned `crossroads.trajectory` JSON format.
+- Reads the versioned `choicegraph.trajectory` JSON format.
 - Requires two attempts at the same task with an exact shared prefix.
 - Requires one verified success and one verified failure.
-- Extracts the first action-to-action divergence into versioned `crossroads.decision-fork` JSON.
+- Extracts the first action-to-action divergence into versioned `choicegraph.decision-fork` JSON.
 - Preserves both candidate actions and their hidden outcome labels in the fork file.
 - Exports one simple preference-pair JSONL record with a successful `chosen` action and failed `rejected` action; outcome labels are omitted from this export.
 - Produces deterministic output regardless of trajectory argument order.
 - Rejects malformed input, missing common prefixes, non-action divergences, unverified outcomes, matching outcomes, and branches that never diverge.
 
-“Verified” is an input guarantee: Crossroads checks the label and preserves its evidence, but does not independently execute the claimed verification. See [the format documentation](docs/FORMATS.md).
+“Verified” is an input guarantee: Choicegraph checks the label and preserves its evidence, but does not independently execute the claimed verification. See [the format documentation](docs/FORMATS.md).
 
 ## Mine the included fixtures
 
@@ -55,9 +55,9 @@ Fixtures and integration tests are local and hermetic. No network service, model
 - [Trajectory, decision-fork, and preference formats](docs/FORMATS.md)
 - [Architecture and current limitations](docs/ARCHITECTURE.md)
 - [Roadmap](docs/ROADMAP.md)
-- [Future OpenShield, AgentBench, Faultline, and ATIF integrations](docs/INTEGRATION.md)
+- [Future OpenShield, AgentBench, Stressforge, and ATIF integrations](docs/INTEGRATION.md)
 
-ATIF ingestion/export is a future adapter only; Crossroads does not claim full ATIF compatibility.
+ATIF ingestion/export is a future adapter only; Choicegraph does not claim full ATIF compatibility.
 
 ## Support Blackshield
 

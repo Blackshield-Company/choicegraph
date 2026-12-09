@@ -4,11 +4,11 @@ use std::{
     process::ExitCode,
 };
 
-use clap::{Parser, Subcommand};
-use crossroads::{
+use choicegraph::{
     DecisionFork, ExportError, FormatError, MineError, Trajectory, mine_pair, preference_pair,
     preference_pair_jsonl,
 };
+use clap::{Parser, Subcommand};
 use thiserror::Error;
 
 #[derive(Debug, Parser)]

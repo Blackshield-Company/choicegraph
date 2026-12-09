@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub const TRAJECTORY_FORMAT: &str = "crossroads.trajectory";
-pub const DECISION_FORK_FORMAT: &str = "crossroads.decision-fork";
+pub const TRAJECTORY_FORMAT: &str = "choicegraph.trajectory";
+pub const DECISION_FORK_FORMAT: &str = "choicegraph.decision-fork";
 pub const FORMAT_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

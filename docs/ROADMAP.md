@@ -1,6 +1,6 @@
 # Roadmap
 
-Crossroads is an experimental scaffold. The roadmap prioritizes trustworthy data lineage before scale or training features.
+Choicegraph is an experimental scaffold. The roadmap prioritizes trustworthy data lineage before scale or training features.
 
 ## Current tracer bullet
 
@@ -23,7 +23,7 @@ Crossroads is an experimental scaffold. The roadmap prioritizes trustworthy data
 - Support N-way attempts and more than two contrasting candidates.
 - Add configurable normalization before alignment without weakening provenance.
 - Mine multiple decision points and recovery forks from long trajectories.
-- Use Faultline scenarios to test recovery choices, not just initial success/failure choices.
+- Use Stressforge scenarios to test recovery choices, not just initial success/failure choices.
 - Evaluate whether observation mismatches can be aligned safely instead of always rejecting them.
 
 ## Later: interoperability and evaluation
@@ -38,4 +38,4 @@ Crossroads is an experimental scaffold. The roadmap prioritizes trustworthy data
 - Claiming full ATIF compatibility without an implemented, tested adapter.
 - Treating a producer's `verified` flag as independent proof.
 - Training models or contacting model providers in the local core.
-- Implementing sibling-repository integrations inside Crossroads.
+- Implementing sibling-repository integrations inside Choicegraph.

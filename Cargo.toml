@@ -1,11 +1,11 @@
 [package]
-name = "crossroads"
+name = "choicegraph"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
 description = "Mine verified decision forks from parallel agent trajectories"
-repository = "https://github.com/Blackshield-Company/crossroads"
+repository = "https://github.com/Blackshield-Company/choicegraph"
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }

@@ -1,10 +1,10 @@
 # Future integrations
 
-This document defines boundaries for future work. None of the integrations below is implemented in this scaffold, and no sibling repository is modified by Crossroads.
+This document defines boundaries for future work. None of the integrations below is implemented in this scaffold, and no sibling repository is modified by Choicegraph.
 
 ## OpenShield trajectory ingestion
 
-A future OpenShield adapter should translate completed parallel attempts into `crossroads.trajectory` version 1 documents:
+A future OpenShield adapter should translate completed parallel attempts into `choicegraph.trajectory` version 1 documents:
 
 1. Preserve a stable OpenShield attempt identifier as `trajectory_id` and map the shared benchmark task to `task_id`.
 2. Convert ordered events into observation/action steps without reordering them.
@@ -24,11 +24,11 @@ AgentBench is a prospective source of independent outcome labels:
 4. Store a concise result summary in `evidence`; retain detailed logs and run identifiers in the surrounding dataset manifest.
 5. Keep failed, cancelled, or indeterminate verification runs out of contrastive mining.
 
-Crossroads currently checks only the resulting label. It does not invoke AgentBench or validate benchmark evidence itself.
+Choicegraph currently checks only the resulting label. It does not invoke AgentBench or validate benchmark evidence itself.
 
-## Faultline recovery-fork scenarios
+## Stressforge recovery-fork scenarios
 
-Faultline can supply future scenarios where an agent must recover after a fault rather than merely choose an initial implementation:
+Stressforge can supply future scenarios where an agent must recover after a fault rather than merely choose an initial implementation:
 
 - Start attempts from the same fault context and exact shared prefix.
 - Capture divergent recovery actions as candidates.
@@ -39,15 +39,15 @@ The current pairwise miner can accept such data only when it already fits versio
 
 ## ATIF adapter
 
-ATIF support is a planned adapter, not a current feature. Crossroads does **not** claim full ATIF compatibility.
+ATIF support is a planned adapter, not a current feature. Choicegraph does **not** claim full ATIF compatibility.
 
 A future adapter should:
 
 1. State the exact ATIF version and profile it supports.
-2. Provide an explicit, tested mapping between ATIF trajectory events/outcomes and native Crossroads steps/outcomes.
+2. Provide an explicit, tested mapping between ATIF trajectory events/outcomes and native Choicegraph steps/outcomes.
 3. Preserve unmapped metadata or report it as a loss instead of silently dropping it.
 4. Include bidirectional conformance fixtures where the mapping is intended to be lossless.
 5. Validate native output with the same format/version checks used by the CLI.
 6. Describe compatibility narrowly, based only on passing tests.
 
-The native `crossroads.trajectory` and `crossroads.decision-fork` formats remain the stable boundary for the deterministic core while interoperability is developed.
+The native `choicegraph.trajectory` and `choicegraph.decision-fork` formats remain the stable boundary for the deterministic core while interoperability is developed.
