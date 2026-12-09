@@ -1,3 +1,5 @@
+<p align="center"><img src=".github/assets/banner.png" alt="Choicegraph banner" width="100%"></p>
+
 # Choicegraph
 
 Choicegraph is an experimental, local-only Rust CLI and library for mining **verified decision forks** from two parallel agent trajectories. It finds the first point where attempts at the same task choose different actions and turns that point into evaluation data or a simple preference pair.
