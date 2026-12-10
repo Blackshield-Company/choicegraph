@@ -9,10 +9,10 @@ Choicegraph is a deliberately small tracer-bullet core for turning two parallel 
 - `src/lib.rs` owns the versioned Serde data models, exact-prefix alignment, fork mining, contrast checks, decision-fork semantic validation, and preference-pair conversion.
 - `src/main.rs` is a thin Clap CLI with two commands: `mine` and `export`. It handles file I/O and reports errors without hiding library behavior.
 - `fixtures/trajectories/` contains two complete attempts at the same task with a shared prefix, divergent actions, and verified opposite outcomes.
-- `fixtures/forks/` contains decision forks that are structurally valid but semantically broken, used as negative CLI inputs.
+- `fixtures/forks/` contains decision-fork CLI inputs: `swapped-candidates.json` is a valid fork with its candidates in non-canonical order, and the others are structurally valid but semantically broken.
 - `tests/mining.rs` covers library behavior and deterministic serialization.
-- `tests/fork_validation.rs` covers decision-fork semantic validation, one rejected case per rule.
-- `tests/cli.rs` executes the real binary against the checked-in fixtures and checks malformed-input and broken-fork handling.
+- `tests/fork_validation.rs` covers decision-fork semantic validation (at least one rejected case per rule), candidate-order independence, and mining's refusal to emit invalid forks.
+- `tests/cli.rs` executes the real binary against the checked-in fixtures and checks malformed-input and broken-fork handling and byte-identical export of swapped candidates.
 - `docs/FORMATS.md` is the normative description of the native JSON representations.
 
 ## Mining pipeline
@@ -54,11 +54,15 @@ Decision-fork files may be hand-edited or produced outside `choicegraph mine`, s
 - `preference_pair`, after the existing verified-contrast check, as `ExportError::InvalidFork`. Forks that fail the contrast check still get `ExportError::RequiresVerifiedContrast`, and valid forks export exactly as before.
 - `mine_pair`, on the fork it is about to return, as `MineError::InvalidFork`, so mining cannot write a fork that loading would reject.
 
+Identity rules (non-empty `task_id`, `fork_id` and candidate `trajectory_id`, two distinct candidates) come first, then structure (`divergence_index` equals the non-empty shared-prefix length), then the `fork_id` form, then content (non-empty prefix steps and actions, distinct actions), then outcomes. `fork_id` is checked after the structural rules so it is compared against a `divergence_index` that already agrees with the prefix. `DecisionFork::expected_fork_id` is the single definition of the ID: mining writes it and validation compares against it.
+
+Validation does not require candidates to be in canonical order. Per-candidate rules visit candidates in canonical order internally, so a broken file reports the same error whichever way its candidates are stored.
+
 ## Determinism
 
-Prefix length is determined only by exact step equality. Candidate ordering uses the trajectory ID with outcome status as a tie-breaker, and struct-based Serde serialization provides stable field order. Reversing the input arguments therefore produces identical fork bytes, including the final newline.
+Prefix length is determined only by exact step equality. Canonical candidate order is ascending trajectory ID with outcome status as a tie-breaker (`DecisionFork::canonicalize`), and struct-based Serde serialization provides stable field order. `mine_pair` and `DecisionFork::from_json` both return canonically ordered candidates, so reversing the mining arguments or swapping candidates in a fork file produces identical fork bytes, including the final newline. Preference export chooses by outcome status rather than position, so swapped candidates also export to identical JSONL bytes.
 
-The scaffold `fork_id` is derived from the task ID and divergence index. It is deterministic but not a globally unique content hash; datasets that combine multiple pairs for one task need stronger identities before ingestion.
+`fork_id` is required to be `<task_id>@<divergence_index>`. It is deterministic but not a globally unique content hash; datasets that combine multiple pairs for one task need stronger identities before ingestion.
 
 ## Outcome trust boundary
 

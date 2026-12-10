@@ -13,7 +13,7 @@ A trajectory records one attempt at one task.
 | `format` | string | Exactly `choicegraph.trajectory`. |
 | `version` | integer | Exactly `1`. |
 | `task_id` | string | Stable task identity. Both attempts must match exactly. |
-| `trajectory_id` | string | Attempt identity used for provenance and canonical ordering. |
+| `trajectory_id` | string | Attempt identity used for provenance and canonical ordering. Must be non-empty and differ between the two attempts for mining to succeed. |
 | `steps` | array of steps | Ordered observations and actions. |
 | `outcome` | object | Final status, verification label, and evidence. |
 
@@ -22,7 +22,7 @@ Each step has:
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `kind` | string | `observation` or `action`. |
-| `content` | string | Exact text used for alignment and candidate preservation. |
+| `content` | string | Exact text used for alignment and candidate preservation. Shared steps and the diverging actions must be non-empty for mining to succeed. |
 
 Each outcome has:
 
@@ -45,12 +45,12 @@ A decision fork captures the first meaningful choice where two attempts separate
 | `format` | string | Exactly `choicegraph.decision-fork`. |
 | `version` | integer | Exactly `1`. |
 | `task_id` | string | Shared task identity. |
-| `fork_id` | string | Deterministic scaffold ID in the form `<task_id>@<divergence_index>`. |
+| `fork_id` | string | Exactly `<task_id>@<divergence_index>`, with the index in canonical decimal form. Enforced at load. |
 | `divergence_index` | integer | Zero-based index of the candidate actions in the original aligned trajectories. |
 | `shared_prefix` | array of steps | Exact steps before divergence; its length equals `divergence_index`. |
-| `candidates` | array | Exactly two candidate records in canonical order. |
+| `candidates` | array | Exactly two candidate records. Accepted in either order; written in canonical order (see below). |
 
-Each candidate contains `trajectory_id`, `action`, and `hidden_outcome`. `action` is the exact content of that trajectory's action at `divergence_index`. `hidden_outcome` retains the complete outcome object (`status`, `verified`, and `evidence`) used to construct preferences.
+Each candidate contains `trajectory_id`, `action`, and `hidden_outcome`. `trajectory_id` must be non-empty and unique within the fork. `action` is the exact content of that trajectory's action at `divergence_index`. `hidden_outcome` retains the complete outcome object (`status`, `verified`, and `evidence`) used to construct preferences.
 
 **Hidden means excluded from the preference JSONL, not encrypted or access-controlled.** Keep decision-fork files out of evaluation prompts and any other context visible to an agent whose judgment is being measured.
 
@@ -63,19 +63,39 @@ A decision fork can be well-formed JSON with the right format and version and st
 | 1 | `task_id` is non-empty. | `task_id must not be empty` |
 | 2 | `fork_id` is non-empty. | `fork_id must not be empty` |
 | 3 | `candidates` has exactly two records (the pairwise v1 contract). | `expected exactly 2 candidates, found <n>` |
-| 4 | The two candidates have different `trajectory_id` values. | `candidates share trajectory_id '<id>'` |
-| 5 | `divergence_index` equals the length of `shared_prefix`. | `divergence_index <i> does not equal shared_prefix length <n>` |
-| 6 | `shared_prefix` has at least one step, matching mining rule 4 below. | `shared_prefix must contain at least one step` |
-| 7 | Each candidate `action` is non-empty (checked in candidate order). | `candidate '<id>' has an empty action` |
-| 8 | The two candidate actions differ; identical actions are not a decision divergence. | `candidate actions are identical, so there is no decision divergence` |
-| 9 | Each `hidden_outcome` has `verified: true` (checked in candidate order). | `candidate '<id>' does not have a verified outcome` |
-| 10 | One outcome is `success` and the other is `failure`. | `candidate outcomes do not contrast; expected one success and one failure` |
+| 4 | Each candidate `trajectory_id` is non-empty. | `candidate trajectory_id must not be empty` |
+| 5 | The two candidates have different `trajectory_id` values. | `candidates share trajectory_id '<id>'` |
+| 6 | `divergence_index` equals the length of `shared_prefix`. | `divergence_index <i> does not equal shared_prefix length <n>` |
+| 7 | `shared_prefix` has at least one step, matching mining rule 4 below. | `shared_prefix must contain at least one step` |
+| 8a | `fork_id` contains an `@`. | `fork_id '<fork_id>' must have the form '<task_id>@<divergence_index>'` |
+| 8b | The part of `fork_id` before its last `@` equals `task_id`. | `fork_id '<fork_id>' does not match task_id '<task_id>'; expected '<task_id>@<i>'` |
+| 8c | The part after the last `@` is one or more ASCII digits (no sign, space, or decimal point). | `fork_id '<fork_id>' must end in a non-negative base-10 integer after its last '@', found '<suffix>'` |
+| 8d | That integer, in canonical decimal form (no leading zeros), equals `divergence_index`. | `fork_id '<fork_id>' does not match divergence_index <i>; expected '<task_id>@<i>'` |
+| 9 | Every `shared_prefix` step has non-empty `content` (first offending zero-based index reported). | `shared_prefix step <index> has empty content` |
+| 10 | Each candidate `action` is non-empty. | `candidate '<id>' has an empty action` |
+| 11 | The two candidate actions differ; identical actions are not a decision divergence. | `candidate actions are identical, so there is no decision divergence` |
+| 12 | Each `hidden_outcome` has `verified: true`. | `candidate '<id>' does not have a verified outcome` |
+| 13 | One outcome is `success` and the other is `failure`. | `candidate outcomes do not contrast; expected one success and one failure` |
+
+Rules that look at one candidate at a time (4, 10 and 12) visit the candidates in canonical order, so swapping the candidates in a broken file never changes the reported error.
 
 Every `shared_prefix` step must be an `observation` or an `action`; any other `kind` is rejected during parsing as malformed decision-fork JSON, before semantic validation runs. The divergence itself is between the two candidate actions, which live in `candidates`, not in `shared_prefix`.
 
-Validation does not check that `fork_id` follows the `<task_id>@<divergence_index>` scaffold form, that candidates are in canonical order, or that candidate actions or prefix steps match any source trajectory. Those are producer conventions in version 1, not load-time requirements.
+**Duplicate candidates.** Two candidates with the same `trajectory_id` fail rule 5; this includes a candidate record copied verbatim. Two candidates with different IDs but the same `action` fail rule 11. Since the action is the candidate's content in version 1, these two rules together reject every duplicate candidate.
 
-`choicegraph mine` runs the same validation on the fork it builds and refuses to write a fork that loading would reject (for example, when a trajectory's diverging action has empty content).
+**fork_id.** The ID is split at its *last* `@`, so a `task_id` may itself contain `@` (`org@repo#12@3` is valid for task `org@repo#12` at index 3). Because rules 6 and 7 run first, the index in `fork_id` is compared to a `divergence_index` already known to equal the shared-prefix length. A suffix such as `03` is digits but not the canonical form of `3`, so it fails rule 8d: each fork has exactly one valid ID.
+
+**Divergence bounds.** A fork file does not carry its source trajectories, so at load time the only checkable bound is rule 6: `divergence_index` equals the shared-prefix length, which leaves the candidate actions at exactly that index. During mining both trajectories must also have a step at `divergence_index` (alignment rule 5 below), or mining fails with `trajectory branches never diverge`.
+
+**Empty means zero-length.** Rules 1, 2, 4, 9 and 10 reject the empty string only. Whitespace-only values are accepted.
+
+Validation does not check that candidate actions or prefix steps match any source trajectory.
+
+### Canonical candidate order
+
+Candidates may appear in either order in an input file. Their canonical order is ascending `trajectory_id` by byte value, with outcome status (`success` before `failure`) as a tie-breaker that only matters for forks that fail rule 5. `DecisionFork::from_json` returns candidates in canonical order and `choicegraph mine` writes them in canonical order, so any fork Choicegraph serializes is byte-identical regardless of input order. Preference export selects `chosen` and `rejected` by outcome status, so it is also byte-identical for swapped candidates. [`swapped-candidates.json`](../fixtures/forks/swapped-candidates.json) is the mined fixture fork with its candidates reversed and exports to the same bytes.
+
+`choicegraph mine` derives `fork_id` from the same `<task_id>@<divergence_index>` rule, runs the same validation on the fork it builds, and refuses to write a fork that loading would reject, reporting `mined decision fork is invalid: <reason>`. For example, mining fails when a trajectory's diverging action or a shared step has empty content, when a `trajectory_id` is empty, or when both trajectories have the same `trajectory_id`.
 
 ## Preference-pair JSONL
 
@@ -109,7 +129,8 @@ For two trajectories, Choicegraph applies these rules in order:
 4. At least one complete step must be shared.
 5. Both trajectories must have a step at the first mismatch.
 6. Both mismatching steps must be actions. An observation mismatch is not a decision fork.
-7. Candidate records are canonically ordered, making output independent of CLI argument order.
+7. Candidate records are canonically ordered (ascending `trajectory_id`), making output independent of CLI argument order.
+8. The resulting fork must pass semantic validation, which also requires non-empty trajectory IDs and shared-step content, distinct trajectory IDs, and a compliant `fork_id`.
 
 Identical branches, a branch that ends before an action divergence, a missing common prefix, or an unverified/non-contrasting pair produces an error instead of a fork.
 
