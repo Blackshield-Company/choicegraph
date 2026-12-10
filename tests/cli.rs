@@ -132,3 +132,23 @@ fn cli_reports_malformed_trajectory_json() {
     );
     assert!(!output_path.exists());
 }
+
+#[test]
+fn cli_rejects_a_semantically_broken_fork_without_writing_output() {
+    let directory = output_dir("broken-fork");
+    let output_path = directory.join("pair.jsonl");
+
+    let output = run_cli(&[
+        "export",
+        "fixtures/forks/identical-candidate-actions.json",
+        "--output",
+        output_path.to_str().expect("UTF-8 output path"),
+    ]);
+
+    assert!(!output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "error: invalid decision fork: candidate actions are identical, so there is no decision divergence\n"
+    );
+    assert!(!output_path.exists());
+}
