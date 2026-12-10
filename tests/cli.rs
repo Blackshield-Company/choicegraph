@@ -282,3 +282,89 @@ fn cli_mine_rejects_empty_trajectory_ids_and_step_content_at_load() {
         assert!(!output_path.exists(), "{name} wrote output");
     }
 }
+
+#[test]
+fn cli_mine_rejects_whitespace_only_trajectory_fixtures_at_load() {
+    let valid = "fixtures/trajectories/empty-input-success.json";
+    for (fixture, expected) in [
+        (
+            "fixtures/trajectories/whitespace-trajectory-id.json",
+            "error: invalid trajectory: trajectory_id must not be empty or whitespace-only\n",
+        ),
+        // The blank step comes after the divergence, so only the load-time
+        // check can catch it; the mined fork would not contain it.
+        (
+            "fixtures/trajectories/whitespace-step-content.json",
+            "error: invalid trajectory: step 4 has empty or whitespace-only content\n",
+        ),
+    ] {
+        for (position, left, right) in [("left", fixture, valid), ("right", valid, fixture)] {
+            let directory = output_dir(&format!(
+                "whitespace-trajectory-{position}-{}",
+                Path::new(fixture)
+                    .file_stem()
+                    .expect("fixture stem")
+                    .to_string_lossy()
+            ));
+            let output_path = directory.join("fork.json");
+
+            let output = run_cli(&[
+                "mine",
+                left,
+                right,
+                "--output",
+                output_path.to_str().expect("UTF-8 output path"),
+            ]);
+
+            assert_eq!(output.status.code(), Some(1), "{fixture} as {position}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                expected,
+                "{fixture} as {position}"
+            );
+            assert!(output.stdout.is_empty(), "{fixture} as {position}");
+            assert!(
+                !output_path.exists(),
+                "{fixture} as {position} wrote output"
+            );
+        }
+    }
+}
+
+#[test]
+fn cli_export_rejects_whitespace_only_fork_fixtures_without_writing_output() {
+    for (fixture, expected) in [
+        (
+            "fixtures/forks/whitespace-candidate-trajectory-id.json",
+            "error: invalid decision fork: candidate trajectory_id must not be empty or whitespace-only\n",
+        ),
+        (
+            "fixtures/forks/whitespace-prefix-content.json",
+            "error: invalid decision fork: shared_prefix step 1 has empty or whitespace-only content\n",
+        ),
+    ] {
+        let directory = output_dir(&format!(
+            "whitespace-fork-{}",
+            Path::new(fixture)
+                .file_stem()
+                .expect("fixture stem")
+                .to_string_lossy()
+        ));
+        let output_path = directory.join("pair.jsonl");
+
+        let output = run_cli(&[
+            "export",
+            fixture,
+            "--output",
+            output_path.to_str().expect("UTF-8 output path"),
+        ]);
+
+        assert_eq!(output.status.code(), Some(1), "{fixture}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            expected,
+            "{fixture}"
+        );
+        assert!(!output_path.exists(), "{fixture} wrote output");
+    }
+}
