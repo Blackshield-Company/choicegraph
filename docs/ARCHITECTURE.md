@@ -6,11 +6,13 @@ Choicegraph is a deliberately small tracer-bullet core for turning two parallel 
 
 ## Components
 
-- `src/lib.rs` owns the versioned Serde data models, exact-prefix alignment, fork mining, contrast checks, and preference-pair conversion.
+- `src/lib.rs` owns the versioned Serde data models, exact-prefix alignment, fork mining, contrast checks, decision-fork semantic validation, and preference-pair conversion.
 - `src/main.rs` is a thin Clap CLI with two commands: `mine` and `export`. It handles file I/O and reports errors without hiding library behavior.
 - `fixtures/trajectories/` contains two complete attempts at the same task with a shared prefix, divergent actions, and verified opposite outcomes.
+- `fixtures/forks/` contains decision forks that are structurally valid but semantically broken, used as negative CLI inputs.
 - `tests/mining.rs` covers library behavior and deterministic serialization.
-- `tests/cli.rs` executes the real binary against the checked-in fixtures and checks malformed-input handling.
+- `tests/fork_validation.rs` covers decision-fork semantic validation, one rejected case per rule.
+- `tests/cli.rs` executes the real binary against the checked-in fixtures and checks malformed-input and broken-fork handling.
 - `docs/FORMATS.md` is the normative description of the native JSON representations.
 
 ## Mining pipeline
@@ -30,7 +32,10 @@ right trajectory JSON ┘
        first mismatch must be action/action
               │
               ▼
-       canonical candidate order + fork JSON
+       canonical candidate order + fork validation + fork JSON
+              │
+              ▼
+       fork JSON load: format/version + semantic validation
               │
               ▼
        verified success/failure selection
@@ -40,6 +45,14 @@ right trajectory JSON ┘
 ```
 
 No later steps influence alignment. This avoids skipping an earlier observation mismatch to manufacture a more attractive action fork.
+
+## Fork validation
+
+Decision-fork files may be hand-edited or produced outside `choicegraph mine`, so the loader does not trust them. `DecisionFork::validate` checks the version 1 semantic rules listed in [FORMATS.md](FORMATS.md#semantic-validation) in a fixed order and returns the first violation as a `ForkValidationError`. It runs in three places:
+
+- `DecisionFork::from_json`, after the format and version checks, as `FormatError::InvalidDecisionFork`.
+- `preference_pair`, after the existing verified-contrast check, as `ExportError::InvalidFork`. Forks that fail the contrast check still get `ExportError::RequiresVerifiedContrast`, and valid forks export exactly as before.
+- `mine_pair`, on the fork it is about to return, as `MineError::InvalidFork`, so mining cannot write a fork that loading would reject.
 
 ## Determinism
 

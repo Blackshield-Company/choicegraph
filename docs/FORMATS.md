@@ -54,6 +54,29 @@ Each candidate contains `trajectory_id`, `action`, and `hidden_outcome`. `action
 
 **Hidden means excluded from the preference JSONL, not encrypted or access-controlled.** Keep decision-fork files out of evaluation prompts and any other context visible to an agent whose judgment is being measured.
 
+### Semantic validation
+
+A decision fork can be well-formed JSON with the right format and version and still be unusable. After the format and version checks, `DecisionFork::from_json` (and therefore `choicegraph export`) runs `DecisionFork::validate`, which checks these rules in this fixed order and reports only the first violation, so a given broken document always produces the same error:
+
+| # | Rule | Error message (after `invalid decision fork: `) |
+| --- | --- | --- |
+| 1 | `task_id` is non-empty. | `task_id must not be empty` |
+| 2 | `fork_id` is non-empty. | `fork_id must not be empty` |
+| 3 | `candidates` has exactly two records (the pairwise v1 contract). | `expected exactly 2 candidates, found <n>` |
+| 4 | The two candidates have different `trajectory_id` values. | `candidates share trajectory_id '<id>'` |
+| 5 | `divergence_index` equals the length of `shared_prefix`. | `divergence_index <i> does not equal shared_prefix length <n>` |
+| 6 | `shared_prefix` has at least one step, matching mining rule 4 below. | `shared_prefix must contain at least one step` |
+| 7 | Each candidate `action` is non-empty (checked in candidate order). | `candidate '<id>' has an empty action` |
+| 8 | The two candidate actions differ; identical actions are not a decision divergence. | `candidate actions are identical, so there is no decision divergence` |
+| 9 | Each `hidden_outcome` has `verified: true` (checked in candidate order). | `candidate '<id>' does not have a verified outcome` |
+| 10 | One outcome is `success` and the other is `failure`. | `candidate outcomes do not contrast; expected one success and one failure` |
+
+Every `shared_prefix` step must be an `observation` or an `action`; any other `kind` is rejected during parsing as malformed decision-fork JSON, before semantic validation runs. The divergence itself is between the two candidate actions, which live in `candidates`, not in `shared_prefix`.
+
+Validation does not check that `fork_id` follows the `<task_id>@<divergence_index>` scaffold form, that candidates are in canonical order, or that candidate actions or prefix steps match any source trajectory. Those are producer conventions in version 1, not load-time requirements.
+
+`choicegraph mine` runs the same validation on the fork it builds and refuses to write a fork that loading would reject (for example, when a trajectory's diverging action has empty content).
+
 ## Preference-pair JSONL
 
 `choicegraph export` writes one object per input fork. The current CLI reads one fork and therefore writes one line:
@@ -71,6 +94,8 @@ The actual export contains all three complete shared-prefix steps; the abbreviat
 | `shared_prefix` | array of steps | Context preceding the choice. |
 | `chosen` | string | Action from the verified successful attempt. |
 | `rejected` | string | Action from the verified failed attempt. |
+
+Before export, the fork must have one verified success and one verified failure among exactly two candidates; otherwise export fails with `preference export requires one verified success and one verified failure`. A fork that passes that check but breaks any other semantic validation rule fails with `cannot export invalid decision fork: <reason>`. Forks loaded from files have already been validated, so the CLI reports these problems at load time with the `invalid decision fork:` messages above.
 
 The export intentionally has no candidate outcome objects or evidence labels. It is a minimal local data interchange format, not a claim of compatibility with a particular trainer.
 
