@@ -1,7 +1,7 @@
 use choicegraph::{
     DecisionFork, ExportError, FORMAT_VERSION, ForkValidationError, FormatError, MineError,
     Outcome, OutcomeStatus, Step, StepKind, TRAJECTORY_FORMAT, Trajectory, mine_pair,
-    preference_pair,
+    preference_pair, preference_pair_jsonl,
 };
 use serde_json::{Value, json};
 
@@ -356,4 +356,381 @@ fn mining_refuses_to_emit_a_fork_that_loading_would_reject() {
         MineError::InvalidFork(ForkValidationError::EmptyCandidateAction { ref trajectory_id })
             if trajectory_id == "successful-attempt"
     ));
+}
+
+#[test]
+fn rejects_an_empty_candidate_trajectory_id() {
+    for position in [0, 1] {
+        let mut fork = valid_fork();
+        fork["candidates"][position]["trajectory_id"] = json!("");
+
+        let (error, message) = rejection(&fork);
+        assert_eq!(error, ForkValidationError::EmptyTrajectoryId);
+        assert_eq!(
+            message,
+            "invalid decision fork: candidate trajectory_id must not be empty"
+        );
+    }
+
+    let mut both = valid_fork();
+    both["candidates"][0]["trajectory_id"] = json!("");
+    both["candidates"][1]["trajectory_id"] = json!("");
+    assert_eq!(rejection(&both).0, ForkValidationError::EmptyTrajectoryId);
+}
+
+#[test]
+fn rejects_a_fully_duplicated_candidate_as_a_shared_trajectory_id() {
+    let mut fork = valid_fork();
+    fork["candidates"][1] = fork["candidates"][0].clone();
+
+    let (error, _) = rejection(&fork);
+    assert_eq!(
+        error,
+        ForkValidationError::DuplicateTrajectoryId {
+            trajectory_id: "failed-attempt".to_owned()
+        }
+    );
+}
+
+#[test]
+fn accepts_fork_ids_whose_task_id_contains_at_signs() {
+    let mut fork = valid_fork();
+    fork["task_id"] = json!("org@repo#12");
+    fork["fork_id"] = json!("org@repo#12@3");
+
+    let fork = load(&fork).expect("valid fork with '@' in task_id");
+    assert_eq!(fork.fork_id, fork.expected_fork_id());
+}
+
+#[test]
+fn rejects_a_fork_id_without_an_at_separator() {
+    let mut fork = valid_fork();
+    fork["fork_id"] = json!("task-1-3");
+
+    let (error, message) = rejection(&fork);
+    assert_eq!(
+        error,
+        ForkValidationError::ForkIdMissingSeparator {
+            fork_id: "task-1-3".to_owned()
+        }
+    );
+    assert_eq!(
+        message,
+        "invalid decision fork: fork_id 'task-1-3' must have the form '<task_id>@<divergence_index>'"
+    );
+}
+
+#[test]
+fn rejects_a_fork_id_naming_a_different_task() {
+    for fork_id in ["task-2@3", "@3", "task-1@extra@3", "TASK-1@3"] {
+        let mut fork = valid_fork();
+        fork["fork_id"] = json!(fork_id);
+
+        let (error, message) = rejection(&fork);
+        assert_eq!(
+            error,
+            ForkValidationError::ForkIdTaskMismatch {
+                fork_id: fork_id.to_owned(),
+                task_id: "task-1".to_owned(),
+                expected: "task-1@3".to_owned(),
+            }
+        );
+        assert_eq!(
+            message,
+            format!(
+                "invalid decision fork: fork_id '{fork_id}' does not match task_id 'task-1'; expected 'task-1@3'"
+            )
+        );
+    }
+}
+
+#[test]
+fn rejects_a_fork_id_whose_index_is_not_a_non_negative_integer() {
+    for (fork_id, found) in [
+        ("task-1@", ""),
+        ("task-1@-3", "-3"),
+        ("task-1@+3", "+3"),
+        ("task-1@3a", "3a"),
+        ("task-1@ 3", " 3"),
+        ("task-1@3.0", "3.0"),
+        ("task-1@three", "three"),
+        ("task-1@\u{0663}", "\u{0663}"),
+    ] {
+        let mut fork = valid_fork();
+        fork["fork_id"] = json!(fork_id);
+
+        let (error, message) = rejection(&fork);
+        assert_eq!(
+            error,
+            ForkValidationError::ForkIdIndexNotInteger {
+                fork_id: fork_id.to_owned(),
+                found: found.to_owned(),
+            },
+            "fork_id {fork_id:?}"
+        );
+        assert_eq!(
+            message,
+            format!(
+                "invalid decision fork: fork_id '{fork_id}' must end in a non-negative base-10 integer after its last '@', found '{found}'"
+            )
+        );
+    }
+}
+
+#[test]
+fn rejects_a_fork_id_whose_index_differs_from_divergence_index() {
+    for fork_id in [
+        "task-1@2",
+        "task-1@4",
+        "task-1@03",
+        "task-1@99999999999999999999999",
+    ] {
+        let mut fork = valid_fork();
+        fork["fork_id"] = json!(fork_id);
+
+        let (error, message) = rejection(&fork);
+        assert_eq!(
+            error,
+            ForkValidationError::ForkIdIndexMismatch {
+                fork_id: fork_id.to_owned(),
+                divergence_index: 3,
+                expected: "task-1@3".to_owned(),
+            }
+        );
+        assert_eq!(
+            message,
+            format!(
+                "invalid decision fork: fork_id '{fork_id}' does not match divergence_index 3; expected 'task-1@3'"
+            )
+        );
+    }
+}
+
+#[test]
+fn checks_the_divergence_index_against_the_prefix_before_the_fork_id() {
+    // A stale fork_id and a wrong divergence_index: the structural
+    // mismatch is reported first, because fork_id is checked against an
+    // already-consistent divergence_index.
+    let mut fork = valid_fork();
+    fork["divergence_index"] = json!(5);
+    fork["fork_id"] = json!("task-1@5");
+
+    assert_eq!(
+        rejection(&fork).0,
+        ForkValidationError::DivergenceIndexMismatch {
+            divergence_index: 5,
+            shared_prefix_len: 3
+        }
+    );
+}
+
+#[test]
+fn rejects_empty_shared_prefix_step_content() {
+    let mut fork = valid_fork();
+    fork["shared_prefix"][1]["content"] = json!("");
+    fork["shared_prefix"][2]["content"] = json!("");
+
+    let (error, message) = rejection(&fork);
+    assert_eq!(
+        error,
+        ForkValidationError::EmptyPrefixStepContent { index: 1 }
+    );
+    assert_eq!(
+        message,
+        "invalid decision fork: shared_prefix step 1 has empty content"
+    );
+}
+
+#[test]
+fn accepts_candidates_in_either_order_and_loads_them_canonically() {
+    let original = valid_fork();
+    let mut swapped = original.clone();
+    swapped["candidates"]
+        .as_array_mut()
+        .expect("candidates")
+        .reverse();
+    assert_ne!(original, swapped);
+
+    let from_original = load(&original).expect("original order");
+    let from_swapped = load(&swapped).expect("swapped order");
+    assert_eq!(from_original, from_swapped);
+    assert_eq!(from_swapped.candidates[0].trajectory_id, "failed-attempt");
+    assert_eq!(
+        from_swapped.candidates[1].trajectory_id,
+        "successful-attempt"
+    );
+    assert_eq!(
+        serde_json::to_string_pretty(&from_original).expect("original JSON"),
+        serde_json::to_string_pretty(&from_swapped).expect("swapped JSON")
+    );
+}
+
+#[test]
+fn exports_byte_identical_preference_jsonl_for_swapped_candidates() {
+    let original = valid_fork();
+    let mut swapped = original.clone();
+    swapped["candidates"]
+        .as_array_mut()
+        .expect("candidates")
+        .reverse();
+
+    let jsonl = |fork: DecisionFork| {
+        preference_pair_jsonl(&preference_pair(&fork).expect("pair")).expect("JSONL")
+    };
+    let expected = jsonl(load(&original).expect("original"));
+    assert_eq!(jsonl(load(&swapped).expect("swapped")), expected);
+    // Export does not depend on stored order even without load-time
+    // canonicalization.
+    assert_eq!(jsonl(unchecked(&swapped)), expected);
+}
+
+#[test]
+fn reports_the_same_per_candidate_error_regardless_of_candidate_order() {
+    let mut fork = valid_fork();
+    fork["candidates"][0]["action"] = json!("");
+    fork["candidates"][1]["action"] = json!("");
+    let mut swapped = fork.clone();
+    swapped["candidates"]
+        .as_array_mut()
+        .expect("candidates")
+        .reverse();
+
+    let expected = ForkValidationError::EmptyCandidateAction {
+        trajectory_id: "failed-attempt".to_owned(),
+    };
+    assert_eq!(rejection(&fork).0, expected);
+    assert_eq!(rejection(&swapped).0, expected);
+    assert_eq!(unchecked(&swapped).validate(), Err(expected));
+
+    let mut unverified = valid_fork();
+    unverified["candidates"][0]["hidden_outcome"]["verified"] = json!(false);
+    unverified["candidates"][1]["hidden_outcome"]["verified"] = json!(false);
+    unverified["candidates"]
+        .as_array_mut()
+        .expect("candidates")
+        .reverse();
+    assert_eq!(
+        unchecked(&unverified).validate(),
+        Err(ForkValidationError::UnverifiedOutcome {
+            trajectory_id: "failed-attempt".to_owned()
+        })
+    );
+}
+
+/// Two trajectories that share a three-step prefix and diverge on an action.
+fn mining_pair() -> (Trajectory, Trajectory) {
+    let attempt = |id: &str, status: OutcomeStatus, action: &str| Trajectory {
+        format: TRAJECTORY_FORMAT.to_owned(),
+        version: FORMAT_VERSION,
+        task_id: "task-1".to_owned(),
+        trajectory_id: id.to_owned(),
+        steps: vec![
+            Step {
+                kind: StepKind::Observation,
+                content: "The repository has a failing test.".to_owned(),
+            },
+            Step {
+                kind: StepKind::Action,
+                content: "Read the failing test.".to_owned(),
+            },
+            Step {
+                kind: StepKind::Observation,
+                content: "The parser rejects empty input.".to_owned(),
+            },
+            Step {
+                kind: StepKind::Action,
+                content: action.to_owned(),
+            },
+        ],
+        outcome: Outcome {
+            status,
+            verified: true,
+            evidence: format!("verified result for {id}"),
+        },
+    };
+    (
+        attempt(
+            "successful-attempt",
+            OutcomeStatus::Success,
+            "Add an empty-input guard.",
+        ),
+        attempt(
+            "failed-attempt",
+            OutcomeStatus::Failure,
+            "Delete the parser.",
+        ),
+    )
+}
+
+#[test]
+fn mining_produces_a_compliant_fork_id() {
+    let (mut success, mut failure) = mining_pair();
+    success.task_id = "org@repo#12".to_owned();
+    failure.task_id = "org@repo#12".to_owned();
+
+    let fork = mine_pair(&success, &failure).expect("decision fork");
+    assert_eq!(fork.fork_id, "org@repo#12@3");
+    assert_eq!(fork.validate(), Ok(()));
+
+    let json = serde_json::to_string(&fork).expect("fork JSON");
+    assert_eq!(DecisionFork::from_json(&json).expect("reloaded fork"), fork);
+}
+
+#[test]
+fn mining_refuses_an_empty_trajectory_id() {
+    let (success, mut failure) = mining_pair();
+    failure.trajectory_id = String::new();
+
+    let error = mine_pair(&success, &failure).expect_err("empty trajectory_id");
+    assert!(
+        matches!(
+            error,
+            MineError::InvalidFork(ForkValidationError::EmptyTrajectoryId)
+        ),
+        "unexpected error: {error:?}"
+    );
+}
+
+#[test]
+fn mining_refuses_duplicate_trajectory_ids() {
+    let (success, mut failure) = mining_pair();
+    failure.trajectory_id = success.trajectory_id.clone();
+
+    let error = mine_pair(&success, &failure).expect_err("duplicate trajectory_id");
+    assert!(
+        matches!(
+            error,
+            MineError::InvalidFork(ForkValidationError::DuplicateTrajectoryId { ref trajectory_id })
+                if trajectory_id == "successful-attempt"
+        ),
+        "unexpected error: {error:?}"
+    );
+}
+
+#[test]
+fn mining_refuses_empty_shared_prefix_step_content() {
+    let (mut success, mut failure) = mining_pair();
+    success.steps[2].content = String::new();
+    failure.steps[2].content = String::new();
+
+    let error = mine_pair(&success, &failure).expect_err("empty prefix content");
+    assert!(
+        matches!(
+            error,
+            MineError::InvalidFork(ForkValidationError::EmptyPrefixStepContent { index: 2 })
+        ),
+        "unexpected error: {error:?}"
+    );
+}
+
+#[test]
+fn mining_requires_both_trajectories_to_reach_the_divergence_index() {
+    let (success, mut failure) = mining_pair();
+    failure.steps.truncate(3);
+
+    let error = mine_pair(&success, &failure).expect_err("short trajectory");
+    assert!(
+        matches!(error, MineError::NoDecisionDivergence),
+        "unexpected error: {error:?}"
+    );
 }

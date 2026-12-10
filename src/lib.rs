@@ -79,7 +79,8 @@ pub struct DecisionFork {
 
 impl DecisionFork {
     pub fn from_json(json: &str) -> Result<Self, FormatError> {
-        let fork: Self = serde_json::from_str(json).map_err(FormatError::MalformedDecisionFork)?;
+        let mut fork: Self =
+            serde_json::from_str(json).map_err(FormatError::MalformedDecisionFork)?;
         if fork.format != DECISION_FORK_FORMAT {
             return Err(FormatError::UnsupportedFormat {
                 expected: DECISION_FORK_FORMAT,
@@ -93,14 +94,33 @@ impl DecisionFork {
             });
         }
         fork.validate()?;
+        fork.canonicalize();
         Ok(fork)
+    }
+
+    /// The `fork_id` this fork must carry: `<task_id>@<divergence_index>`.
+    pub fn expected_fork_id(&self) -> String {
+        format!("{}@{}", self.task_id, self.divergence_index)
+    }
+
+    /// Put the candidates in canonical order: ascending `trajectory_id`,
+    /// with outcome status (success first) as a tie-breaker.
+    ///
+    /// Candidates may arrive in any order; every fork this crate returns or
+    /// serializes is in this order, so swapped input yields identical bytes.
+    pub fn canonicalize(&mut self) {
+        self.candidates
+            .sort_by(|left, right| candidate_order_key(left).cmp(&candidate_order_key(right)));
     }
 
     /// Check the semantic rules a version 1 decision fork must satisfy.
     ///
     /// Rules are checked in a fixed order and the first violation is
     /// returned, so the same broken document always yields the same error.
-    /// Step and outcome kinds are already constrained by deserialization.
+    /// Per-candidate rules visit candidates in canonical order (see
+    /// [`DecisionFork::canonicalize`]), so the result does not depend on the
+    /// order the candidates are stored in. Step and outcome kinds are already
+    /// constrained by deserialization.
     pub fn validate(&self) -> Result<(), ForkValidationError> {
         if self.task_id.is_empty() {
             return Err(ForkValidationError::EmptyTaskId);
@@ -113,6 +133,14 @@ impl DecisionFork {
                 count: self.candidates.len(),
             });
         };
+        let (first, second) = if candidate_order_key(first) <= candidate_order_key(second) {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        if first.trajectory_id.is_empty() || second.trajectory_id.is_empty() {
+            return Err(ForkValidationError::EmptyTrajectoryId);
+        }
         if first.trajectory_id == second.trajectory_id {
             return Err(ForkValidationError::DuplicateTrajectoryId {
                 trajectory_id: first.trajectory_id.clone(),
@@ -126,6 +154,14 @@ impl DecisionFork {
         }
         if self.shared_prefix.is_empty() {
             return Err(ForkValidationError::EmptySharedPrefix);
+        }
+        self.validate_fork_id()?;
+        if let Some(index) = self
+            .shared_prefix
+            .iter()
+            .position(|step| step.content.is_empty())
+        {
+            return Err(ForkValidationError::EmptyPrefixStepContent { index });
         }
         for candidate in [first, second] {
             if candidate.action.is_empty() {
@@ -149,6 +185,48 @@ impl DecisionFork {
         }
         Ok(())
     }
+
+    /// Check that `fork_id` is exactly `<task_id>@<divergence_index>`.
+    ///
+    /// The ID is split at its last `@`, so task IDs may themselves contain
+    /// `@`. The index part must be ASCII digits written in canonical decimal
+    /// form (no sign, no leading zeros), equal to `divergence_index`.
+    fn validate_fork_id(&self) -> Result<(), ForkValidationError> {
+        let Some((task_part, index_part)) = self.fork_id.rsplit_once('@') else {
+            return Err(ForkValidationError::ForkIdMissingSeparator {
+                fork_id: self.fork_id.clone(),
+            });
+        };
+        if task_part != self.task_id {
+            return Err(ForkValidationError::ForkIdTaskMismatch {
+                fork_id: self.fork_id.clone(),
+                task_id: self.task_id.clone(),
+                expected: self.expected_fork_id(),
+            });
+        }
+        if index_part.is_empty() || !index_part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(ForkValidationError::ForkIdIndexNotInteger {
+                fork_id: self.fork_id.clone(),
+                found: index_part.to_owned(),
+            });
+        }
+        if index_part != self.divergence_index.to_string() {
+            return Err(ForkValidationError::ForkIdIndexMismatch {
+                fork_id: self.fork_id.clone(),
+                divergence_index: self.divergence_index,
+                expected: self.expected_fork_id(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Canonical candidate order key: `trajectory_id`, then outcome status.
+fn candidate_order_key(candidate: &Candidate) -> (&str, OutcomeStatus) {
+    (
+        candidate.trajectory_id.as_str(),
+        candidate.hidden_outcome.status,
+    )
 }
 
 /// A semantic rule violated by a structurally valid decision-fork document.
@@ -160,6 +238,8 @@ pub enum ForkValidationError {
     EmptyForkId,
     #[error("expected exactly 2 candidates, found {count}")]
     CandidateCount { count: usize },
+    #[error("candidate trajectory_id must not be empty")]
+    EmptyTrajectoryId,
     #[error("candidates share trajectory_id '{trajectory_id}'")]
     DuplicateTrajectoryId { trajectory_id: String },
     #[error(
@@ -171,6 +251,28 @@ pub enum ForkValidationError {
     },
     #[error("shared_prefix must contain at least one step")]
     EmptySharedPrefix,
+    #[error("fork_id '{fork_id}' must have the form '<task_id>@<divergence_index>'")]
+    ForkIdMissingSeparator { fork_id: String },
+    #[error("fork_id '{fork_id}' does not match task_id '{task_id}'; expected '{expected}'")]
+    ForkIdTaskMismatch {
+        fork_id: String,
+        task_id: String,
+        expected: String,
+    },
+    #[error(
+        "fork_id '{fork_id}' must end in a non-negative base-10 integer after its last '@', found '{found}'"
+    )]
+    ForkIdIndexNotInteger { fork_id: String, found: String },
+    #[error(
+        "fork_id '{fork_id}' does not match divergence_index {divergence_index}; expected '{expected}'"
+    )]
+    ForkIdIndexMismatch {
+        fork_id: String,
+        divergence_index: usize,
+        expected: String,
+    },
+    #[error("shared_prefix step {index} has empty content")]
+    EmptyPrefixStepContent { index: usize },
     #[error("candidate '{trajectory_id}' has an empty action")]
     EmptyCandidateAction { trajectory_id: String },
     #[error("candidate actions are identical, so there is no decision divergence")]
@@ -328,11 +430,11 @@ pub fn mine_pair(left: &Trajectory, right: &Trajectory) -> Result<DecisionFork, 
         });
     }
 
-    let fork = DecisionFork {
+    let mut fork = DecisionFork {
         format: DECISION_FORK_FORMAT.to_owned(),
         version: FORMAT_VERSION,
         task_id: left.task_id.clone(),
-        fork_id: format!("{}@{divergence_index}", left.task_id),
+        fork_id: String::new(),
         divergence_index,
         shared_prefix: left.steps[..divergence_index].to_vec(),
         candidates: vec![
@@ -348,7 +450,12 @@ pub fn mine_pair(left: &Trajectory, right: &Trajectory) -> Result<DecisionFork, 
             },
         ],
     };
+    fork.fork_id = fork.expected_fork_id();
+    // Already in canonical order from the sort above; keep one source of truth.
+    fork.canonicalize();
     // Never emit a fork that `DecisionFork::from_json` would reject.
+    // This also rejects empty trajectory IDs, empty prefix-step content, and
+    // duplicate trajectory IDs coming from the input trajectories.
     fork.validate().map_err(MineError::InvalidFork)?;
     Ok(fork)
 }
