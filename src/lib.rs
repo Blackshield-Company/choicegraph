@@ -92,8 +92,93 @@ impl DecisionFork {
                 version: fork.version,
             });
         }
+        fork.validate()?;
         Ok(fork)
     }
+
+    /// Check the semantic rules a version 1 decision fork must satisfy.
+    ///
+    /// Rules are checked in a fixed order and the first violation is
+    /// returned, so the same broken document always yields the same error.
+    /// Step and outcome kinds are already constrained by deserialization.
+    pub fn validate(&self) -> Result<(), ForkValidationError> {
+        if self.task_id.is_empty() {
+            return Err(ForkValidationError::EmptyTaskId);
+        }
+        if self.fork_id.is_empty() {
+            return Err(ForkValidationError::EmptyForkId);
+        }
+        let [first, second] = self.candidates.as_slice() else {
+            return Err(ForkValidationError::CandidateCount {
+                count: self.candidates.len(),
+            });
+        };
+        if first.trajectory_id == second.trajectory_id {
+            return Err(ForkValidationError::DuplicateTrajectoryId {
+                trajectory_id: first.trajectory_id.clone(),
+            });
+        }
+        if self.divergence_index != self.shared_prefix.len() {
+            return Err(ForkValidationError::DivergenceIndexMismatch {
+                divergence_index: self.divergence_index,
+                shared_prefix_len: self.shared_prefix.len(),
+            });
+        }
+        if self.shared_prefix.is_empty() {
+            return Err(ForkValidationError::EmptySharedPrefix);
+        }
+        for candidate in [first, second] {
+            if candidate.action.is_empty() {
+                return Err(ForkValidationError::EmptyCandidateAction {
+                    trajectory_id: candidate.trajectory_id.clone(),
+                });
+            }
+        }
+        if first.action == second.action {
+            return Err(ForkValidationError::IdenticalCandidateActions);
+        }
+        for candidate in [first, second] {
+            if !candidate.hidden_outcome.verified {
+                return Err(ForkValidationError::UnverifiedOutcome {
+                    trajectory_id: candidate.trajectory_id.clone(),
+                });
+            }
+        }
+        if first.hidden_outcome.status == second.hidden_outcome.status {
+            return Err(ForkValidationError::NoContrastingOutcomes);
+        }
+        Ok(())
+    }
+}
+
+/// A semantic rule violated by a structurally valid decision-fork document.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ForkValidationError {
+    #[error("task_id must not be empty")]
+    EmptyTaskId,
+    #[error("fork_id must not be empty")]
+    EmptyForkId,
+    #[error("expected exactly 2 candidates, found {count}")]
+    CandidateCount { count: usize },
+    #[error("candidates share trajectory_id '{trajectory_id}'")]
+    DuplicateTrajectoryId { trajectory_id: String },
+    #[error(
+        "divergence_index {divergence_index} does not equal shared_prefix length {shared_prefix_len}"
+    )]
+    DivergenceIndexMismatch {
+        divergence_index: usize,
+        shared_prefix_len: usize,
+    },
+    #[error("shared_prefix must contain at least one step")]
+    EmptySharedPrefix,
+    #[error("candidate '{trajectory_id}' has an empty action")]
+    EmptyCandidateAction { trajectory_id: String },
+    #[error("candidate actions are identical, so there is no decision divergence")]
+    IdenticalCandidateActions,
+    #[error("candidate '{trajectory_id}' does not have a verified outcome")]
+    UnverifiedOutcome { trajectory_id: String },
+    #[error("candidate outcomes do not contrast; expected one success and one failure")]
+    NoContrastingOutcomes,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,8 +203,15 @@ pub struct PreferencePair {
 pub enum ExportError {
     #[error("preference export requires one verified success and one verified failure")]
     RequiresVerifiedContrast,
+    #[error("cannot export invalid decision fork: {0}")]
+    InvalidFork(#[source] ForkValidationError),
 }
 
+/// Convert a decision fork into one preference pair.
+///
+/// The verified-contrast check runs first and keeps reporting
+/// [`ExportError::RequiresVerifiedContrast`]; any other semantic violation
+/// is reported as [`ExportError::InvalidFork`].
 pub fn preference_pair(fork: &DecisionFork) -> Result<PreferencePair, ExportError> {
     if fork.candidates.len() != 2
         || fork
@@ -139,6 +231,7 @@ pub fn preference_pair(fork: &DecisionFork) -> Result<PreferencePair, ExportErro
         .iter()
         .find(|candidate| candidate.hidden_outcome.status == OutcomeStatus::Failure)
         .ok_or(ExportError::RequiresVerifiedContrast)?;
+    fork.validate().map_err(ExportError::InvalidFork)?;
 
     Ok(PreferencePair {
         task_id: fork.task_id.clone(),
@@ -168,6 +261,8 @@ pub enum FormatError {
     },
     #[error("unsupported {format} version {version}; supported version is {FORMAT_VERSION}")]
     UnsupportedVersion { format: String, version: u32 },
+    #[error("invalid decision fork: {0}")]
+    InvalidDecisionFork(#[from] ForkValidationError),
 }
 
 #[derive(Debug, Error)]
@@ -184,6 +279,8 @@ pub enum MineError {
     UnverifiedOutcome { trajectory_id: String },
     #[error("trajectory outcomes do not contrast")]
     NoContrastingOutcomes,
+    #[error("mined decision fork is invalid: {0}")]
+    InvalidFork(#[source] ForkValidationError),
 }
 
 /// Mine the first action divergence from two trajectories.
@@ -231,7 +328,7 @@ pub fn mine_pair(left: &Trajectory, right: &Trajectory) -> Result<DecisionFork, 
         });
     }
 
-    Ok(DecisionFork {
+    let fork = DecisionFork {
         format: DECISION_FORK_FORMAT.to_owned(),
         version: FORMAT_VERSION,
         task_id: left.task_id.clone(),
@@ -250,7 +347,10 @@ pub fn mine_pair(left: &Trajectory, right: &Trajectory) -> Result<DecisionFork, 
                 hidden_outcome: right.outcome.clone(),
             },
         ],
-    })
+    };
+    // Never emit a fork that `DecisionFork::from_json` would reject.
+    fork.validate().map_err(MineError::InvalidFork)?;
+    Ok(fork)
 }
 
 /// Return the number of exactly matching steps at the start of two trajectories.
