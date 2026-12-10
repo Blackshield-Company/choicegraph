@@ -152,3 +152,133 @@ fn cli_rejects_a_semantically_broken_fork_without_writing_output() {
     );
     assert!(!output_path.exists());
 }
+
+#[test]
+fn cli_exports_byte_identical_jsonl_for_swapped_candidates() {
+    let directory = output_dir("swapped-candidates");
+    let fork_path = directory.join("fork.json");
+    let pair_path = directory.join("pair.jsonl");
+    let swapped_pair_path = directory.join("swapped-pair.jsonl");
+
+    let mine = run_cli(&[
+        "mine",
+        "fixtures/trajectories/empty-input-success.json",
+        "fixtures/trajectories/empty-input-failure.json",
+        "--output",
+        fork_path.to_str().expect("UTF-8 fork path"),
+    ]);
+    assert!(
+        mine.status.success(),
+        "mine failed: {}",
+        String::from_utf8_lossy(&mine.stderr)
+    );
+
+    // The checked-in fixture is the mined fork with its candidates reversed.
+    let mined: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&fork_path).expect("mined fork"))
+            .expect("mined fork JSON");
+    let swapped: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(project_root().join("fixtures/forks/swapped-candidates.json"))
+            .expect("swapped fixture"),
+    )
+    .expect("swapped fixture JSON");
+    assert_eq!(mined["candidates"][0], swapped["candidates"][1]);
+    assert_eq!(mined["candidates"][1], swapped["candidates"][0]);
+
+    for (input, output) in [
+        (fork_path.to_str().expect("UTF-8 fork path"), &pair_path),
+        ("fixtures/forks/swapped-candidates.json", &swapped_pair_path),
+    ] {
+        let export = run_cli(&[
+            "export",
+            input,
+            "--output",
+            output.to_str().expect("UTF-8 pair path"),
+        ]);
+        assert!(
+            export.status.success(),
+            "export of {input} failed: {}",
+            String::from_utf8_lossy(&export.stderr)
+        );
+    }
+
+    assert_eq!(
+        fs::read(&pair_path).expect("pair JSONL"),
+        fs::read(&swapped_pair_path).expect("swapped pair JSONL")
+    );
+}
+
+#[test]
+fn cli_rejects_a_fork_id_that_does_not_match_without_writing_output() {
+    let directory = output_dir("mismatched-fork-id");
+    let output_path = directory.join("pair.jsonl");
+
+    let output = run_cli(&[
+        "export",
+        "fixtures/forks/mismatched-fork-id.json",
+        "--output",
+        output_path.to_str().expect("UTF-8 output path"),
+    ]);
+
+    assert!(!output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "error: invalid decision fork: fork_id 'fixture-empty-input@03' does not match divergence_index 3; expected 'fixture-empty-input@3'\n"
+    );
+    assert!(!output_path.exists());
+}
+
+#[test]
+fn cli_mine_refuses_empty_trajectory_ids_and_prefix_content() {
+    let success: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(project_root().join("fixtures/trajectories/empty-input-success.json"))
+            .expect("success fixture"),
+    )
+    .expect("success fixture JSON");
+    let failure: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(project_root().join("fixtures/trajectories/empty-input-failure.json"))
+            .expect("failure fixture"),
+    )
+    .expect("failure fixture JSON");
+
+    let mut empty_id = failure.clone();
+    empty_id["trajectory_id"] = serde_json::json!("");
+    let mut success_blank = success.clone();
+    success_blank["steps"][1]["content"] = serde_json::json!("");
+    let mut failure_blank = failure;
+    failure_blank["steps"][1]["content"] = serde_json::json!("");
+
+    for (name, left, right, expected) in [
+        (
+            "empty-trajectory-id",
+            success.clone(),
+            empty_id,
+            "error: mined decision fork is invalid: candidate trajectory_id must not be empty\n",
+        ),
+        (
+            "empty-prefix-content",
+            success_blank,
+            failure_blank,
+            "error: mined decision fork is invalid: shared_prefix step 1 has empty content\n",
+        ),
+    ] {
+        let directory = output_dir(name);
+        let left_path = directory.join("left.json");
+        let right_path = directory.join("right.json");
+        let output_path = directory.join("fork.json");
+        fs::write(&left_path, left.to_string()).expect("left trajectory");
+        fs::write(&right_path, right.to_string()).expect("right trajectory");
+
+        let output = run_cli(&[
+            "mine",
+            left_path.to_str().expect("UTF-8 left path"),
+            right_path.to_str().expect("UTF-8 right path"),
+            "--output",
+            output_path.to_str().expect("UTF-8 output path"),
+        ]);
+
+        assert!(!output.status.success(), "{name} unexpectedly succeeded");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), expected, "{name}");
+        assert!(!output_path.exists(), "{name} wrote output");
+    }
+}
