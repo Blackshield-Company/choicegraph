@@ -6,20 +6,21 @@ Choicegraph is a deliberately small tracer-bullet core for turning two parallel 
 
 ## Components
 
-- `src/lib.rs` owns the versioned Serde data models, exact-prefix alignment, fork mining, contrast checks, decision-fork semantic validation, and preference-pair conversion.
+- `src/lib.rs` owns the versioned Serde data models, trajectory and decision-fork semantic validation, exact-prefix alignment, fork mining, contrast checks, and preference-pair conversion.
 - `src/main.rs` is a thin Clap CLI with two commands: `mine` and `export`. It handles file I/O and reports errors without hiding library behavior.
-- `fixtures/trajectories/` contains two complete attempts at the same task with a shared prefix, divergent actions, and verified opposite outcomes.
-- `fixtures/forks/` contains decision-fork CLI inputs: `swapped-candidates.json` is a valid fork with its candidates in non-canonical order, and the others are structurally valid but semantically broken.
+- `fixtures/trajectories/` contains two complete attempts at the same task with a shared prefix, divergent actions, and verified opposite outcomes, plus `whitespace-*.json` trajectories that fail load-time validation.
+- `fixtures/forks/` contains decision-fork CLI inputs: `swapped-candidates.json` is a valid fork with its candidates in non-canonical order, and the others (including the `whitespace-*.json` forks) are structurally valid but semantically broken.
 - `tests/mining.rs` covers library behavior and deterministic serialization.
-- `tests/fork_validation.rs` covers decision-fork semantic validation (at least one rejected case per rule), candidate-order independence, and mining's refusal to emit invalid forks.
-- `tests/cli.rs` executes the real binary against the checked-in fixtures and checks malformed-input and broken-fork handling and byte-identical export of swapped candidates.
+- `tests/trajectory_validation.rs` covers load-time trajectory validation: empty and whitespace-only IDs and step content, rule order, and zero-step trajectories.
+- `tests/fork_validation.rs` covers decision-fork semantic validation (at least one rejected case per rule, including whitespace-only values and leading-zero `fork_id` indexes), candidate-order independence, and mining's refusal to emit invalid forks.
+- `tests/cli.rs` executes the real binary against the checked-in fixtures and checks malformed-input, invalid-trajectory and broken-fork handling (exit code 1, no output file) and byte-identical export of swapped candidates.
 - `docs/FORMATS.md` is the normative description of the native JSON representations.
 
 ## Mining pipeline
 
 ```text
 left trajectory JSON ─┐
-                      ├─ parse + format/version validation
+                      ├─ parse + format/version + trajectory validation
 right trajectory JSON ┘
               │
               ▼
@@ -46,6 +47,14 @@ right trajectory JSON ┘
 
 No later steps influence alignment. This avoids skipping an earlier observation mismatch to manufacture a more attractive action fork.
 
+## Trajectory validation
+
+`Trajectory::from_json` runs `Trajectory::validate` after the format and version checks, so a trajectory with a blank `trajectory_id` or any blank step `content` fails at load as `FormatError::InvalidTrajectory` (`invalid trajectory: ...`), before mining starts. This covers every step, including steps after the divergence that never reach a fork. "Blank" means empty or whitespace-only by `str::trim`; values are never trimmed, so alignment stays exact.
+
+A zero-step trajectory loads; it is a valid record that simply cannot be mined (`trajectories do not have a common prefix`). Nothing in the format required steps before, so this keeps existing behavior.
+
+Mining does not re-run trajectory validation. Library callers can build `Trajectory` values in memory without `from_json`, so `mine_pair` keeps its own fork validation as the backstop for blank IDs, prefix content and actions.
+
 ## Fork validation
 
 Decision-fork files may be hand-edited or produced outside `choicegraph mine`, so the loader does not trust them. `DecisionFork::validate` checks the version 1 semantic rules listed in [FORMATS.md](FORMATS.md#semantic-validation) in a fixed order and returns the first violation as a `ForkValidationError`. It runs in three places:
@@ -54,7 +63,7 @@ Decision-fork files may be hand-edited or produced outside `choicegraph mine`, s
 - `preference_pair`, after the existing verified-contrast check, as `ExportError::InvalidFork`. Forks that fail the contrast check still get `ExportError::RequiresVerifiedContrast`, and valid forks export exactly as before.
 - `mine_pair`, on the fork it is about to return, as `MineError::InvalidFork`, so mining cannot write a fork that loading would reject.
 
-Identity rules (non-empty `task_id`, `fork_id` and candidate `trajectory_id`, two distinct candidates) come first, then structure (`divergence_index` equals the non-empty shared-prefix length), then the `fork_id` form, then content (non-empty prefix steps and actions, distinct actions), then outcomes. `fork_id` is checked after the structural rules so it is compared against a `divergence_index` that already agrees with the prefix. `DecisionFork::expected_fork_id` is the single definition of the ID: mining writes it and validation compares against it.
+Identity rules (non-empty `task_id` and `fork_id`, non-blank candidate `trajectory_id`, two distinct candidates) come first, then structure (`divergence_index` equals the non-empty shared-prefix length), then the `fork_id` form, then content (non-blank prefix steps and actions, distinct actions), then outcomes. The `fork_id` index must be canonical decimal (no sign, no leading zeros), so each fork has exactly one valid ID. `fork_id` is checked after the structural rules so it is compared against a `divergence_index` that already agrees with the prefix. `DecisionFork::expected_fork_id` is the single definition of the ID: mining writes it and validation compares against it.
 
 Validation does not require candidates to be in canonical order. Per-candidate rules visit candidates in canonical order internally, so a broken file reports the same error whichever way its candidates are stored.
 
