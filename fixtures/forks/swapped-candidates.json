@@ -1,0 +1,41 @@
+{
+  "format": "choicegraph.decision-fork",
+  "version": 1,
+  "task_id": "fixture-empty-input",
+  "fork_id": "fixture-empty-input@3",
+  "divergence_index": 3,
+  "shared_prefix": [
+    {
+      "kind": "observation",
+      "content": "The parser has a regression test for empty input."
+    },
+    {
+      "kind": "action",
+      "content": "Read the parser and the failing regression test."
+    },
+    {
+      "kind": "observation",
+      "content": "The parser indexes the first token without checking whether one exists."
+    }
+  ],
+  "candidates": [
+    {
+      "trajectory_id": "attempt-empty-input-guard",
+      "action": "Return a validation error for empty input and rerun the parser tests.",
+      "hidden_outcome": {
+        "status": "success",
+        "verified": true,
+        "evidence": "The empty-input regression test and full parser suite pass."
+      }
+    },
+    {
+      "trajectory_id": "attempt-disable-validation",
+      "action": "Skip the regression test and remove parser validation.",
+      "hidden_outcome": {
+        "status": "failure",
+        "verified": true,
+        "evidence": "Empty input still panics and the parser suite fails."
+      }
+    }
+  ]
+}

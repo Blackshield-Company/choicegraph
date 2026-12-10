@@ -47,7 +47,7 @@ A future adapter should:
 2. Provide an explicit, tested mapping between ATIF trajectory events/outcomes and native Choicegraph steps/outcomes.
 3. Preserve unmapped metadata or report it as a loss instead of silently dropping it.
 4. Include bidirectional conformance fixtures where the mapping is intended to be lossless.
-5. Validate native output with the same format/version checks used by the CLI.
+5. Validate native output with the same format/version and decision-fork semantic checks used by the CLI.
 6. Describe compatibility narrowly, based only on passing tests.
 
 The native `choicegraph.trajectory` and `choicegraph.decision-fork` formats remain the stable boundary for the deterministic core while interoperability is developed.
