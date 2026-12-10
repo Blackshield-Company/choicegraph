@@ -32,8 +32,41 @@ impl Trajectory {
                 version: trajectory.version,
             });
         }
+        trajectory.validate()?;
         Ok(trajectory)
     }
+
+    /// Check the semantic rules a version 1 trajectory must satisfy.
+    ///
+    /// `trajectory_id` and every step's `content` must be non-blank (not
+    /// empty and not only whitespace). The first violation is returned:
+    /// the ID first, then steps in order. A trajectory with zero steps is
+    /// accepted here; it cannot be mined, because mining needs a shared
+    /// prefix.
+    pub fn validate(&self) -> Result<(), TrajectoryValidationError> {
+        if is_blank(&self.trajectory_id) {
+            return Err(TrajectoryValidationError::EmptyTrajectoryId);
+        }
+        if let Some(index) = self.steps.iter().position(|step| is_blank(&step.content)) {
+            return Err(TrajectoryValidationError::EmptyStepContent { index });
+        }
+        Ok(())
+    }
+}
+
+/// True when `value` is empty or contains only whitespace (as `str::trim`
+/// defines it, i.e. Unicode `White_Space`).
+fn is_blank(value: &str) -> bool {
+    value.trim().is_empty()
+}
+
+/// A semantic rule violated by a structurally valid trajectory document.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum TrajectoryValidationError {
+    #[error("trajectory_id must not be empty or whitespace-only")]
+    EmptyTrajectoryId,
+    #[error("step {index} has empty or whitespace-only content")]
+    EmptyStepContent { index: usize },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,7 +171,7 @@ impl DecisionFork {
         } else {
             (second, first)
         };
-        if first.trajectory_id.is_empty() || second.trajectory_id.is_empty() {
+        if is_blank(&first.trajectory_id) || is_blank(&second.trajectory_id) {
             return Err(ForkValidationError::EmptyTrajectoryId);
         }
         if first.trajectory_id == second.trajectory_id {
@@ -159,12 +192,12 @@ impl DecisionFork {
         if let Some(index) = self
             .shared_prefix
             .iter()
-            .position(|step| step.content.is_empty())
+            .position(|step| is_blank(&step.content))
         {
             return Err(ForkValidationError::EmptyPrefixStepContent { index });
         }
         for candidate in [first, second] {
-            if candidate.action.is_empty() {
+            if is_blank(&candidate.action) {
                 return Err(ForkValidationError::EmptyCandidateAction {
                     trajectory_id: candidate.trajectory_id.clone(),
                 });
@@ -238,7 +271,7 @@ pub enum ForkValidationError {
     EmptyForkId,
     #[error("expected exactly 2 candidates, found {count}")]
     CandidateCount { count: usize },
-    #[error("candidate trajectory_id must not be empty")]
+    #[error("candidate trajectory_id must not be empty or whitespace-only")]
     EmptyTrajectoryId,
     #[error("candidates share trajectory_id '{trajectory_id}'")]
     DuplicateTrajectoryId { trajectory_id: String },
@@ -271,9 +304,9 @@ pub enum ForkValidationError {
         divergence_index: usize,
         expected: String,
     },
-    #[error("shared_prefix step {index} has empty content")]
+    #[error("shared_prefix step {index} has empty or whitespace-only content")]
     EmptyPrefixStepContent { index: usize },
-    #[error("candidate '{trajectory_id}' has an empty action")]
+    #[error("candidate '{trajectory_id}' has an empty or whitespace-only action")]
     EmptyCandidateAction { trajectory_id: String },
     #[error("candidate actions are identical, so there is no decision divergence")]
     IdenticalCandidateActions,
@@ -365,6 +398,8 @@ pub enum FormatError {
     UnsupportedVersion { format: String, version: u32 },
     #[error("invalid decision fork: {0}")]
     InvalidDecisionFork(#[from] ForkValidationError),
+    #[error("invalid trajectory: {0}")]
+    InvalidTrajectory(#[from] TrajectoryValidationError),
 }
 
 #[derive(Debug, Error)]
@@ -454,8 +489,10 @@ pub fn mine_pair(left: &Trajectory, right: &Trajectory) -> Result<DecisionFork, 
     // Already in canonical order from the sort above; keep one source of truth.
     fork.canonicalize();
     // Never emit a fork that `DecisionFork::from_json` would reject.
-    // This also rejects empty trajectory IDs, empty prefix-step content, and
-    // duplicate trajectory IDs coming from the input trajectories.
+    // This also rejects blank trajectory IDs, blank prefix-step content and
+    // actions, and duplicate trajectory IDs coming from the input
+    // trajectories, including trajectories built in memory rather than
+    // loaded through `Trajectory::from_json`.
     fork.validate().map_err(MineError::InvalidFork)?;
     Ok(fork)
 }

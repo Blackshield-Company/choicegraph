@@ -211,7 +211,7 @@ fn rejects_an_empty_candidate_action() {
     );
     assert_eq!(
         message,
-        "invalid decision fork: candidate 'successful-attempt' has an empty action"
+        "invalid decision fork: candidate 'successful-attempt' has an empty or whitespace-only action"
     );
 }
 
@@ -368,7 +368,7 @@ fn rejects_an_empty_candidate_trajectory_id() {
         assert_eq!(error, ForkValidationError::EmptyTrajectoryId);
         assert_eq!(
             message,
-            "invalid decision fork: candidate trajectory_id must not be empty"
+            "invalid decision fork: candidate trajectory_id must not be empty or whitespace-only"
         );
     }
 
@@ -537,7 +537,7 @@ fn rejects_empty_shared_prefix_step_content() {
     );
     assert_eq!(
         message,
-        "invalid decision fork: shared_prefix step 1 has empty content"
+        "invalid decision fork: shared_prefix step 1 has empty or whitespace-only content"
     );
 }
 
@@ -733,4 +733,158 @@ fn mining_requires_both_trajectories_to_reach_the_divergence_index() {
         matches!(error, MineError::NoDecisionDivergence),
         "unexpected error: {error:?}"
     );
+}
+
+/// Whitespace-only strings, including non-ASCII Unicode whitespace.
+const BLANKS: [&str; 5] = [" ", "   ", "\t\n", "\u{00A0}", "\u{3000}\u{2003}"];
+
+#[test]
+fn rejects_a_whitespace_only_candidate_trajectory_id() {
+    for blank in BLANKS {
+        for position in [0, 1] {
+            let mut fork = valid_fork();
+            fork["candidates"][position]["trajectory_id"] = json!(blank);
+
+            let (error, message) = rejection(&fork);
+            assert_eq!(
+                error,
+                ForkValidationError::EmptyTrajectoryId,
+                "{blank:?} at {position}"
+            );
+            assert_eq!(
+                message,
+                "invalid decision fork: candidate trajectory_id must not be empty or whitespace-only"
+            );
+        }
+    }
+}
+
+#[test]
+fn rejects_whitespace_only_shared_prefix_step_content() {
+    for blank in BLANKS {
+        let mut fork = valid_fork();
+        fork["shared_prefix"][2]["content"] = json!(blank);
+
+        let (error, message) = rejection(&fork);
+        assert_eq!(
+            error,
+            ForkValidationError::EmptyPrefixStepContent { index: 2 },
+            "{blank:?}"
+        );
+        assert_eq!(
+            message,
+            "invalid decision fork: shared_prefix step 2 has empty or whitespace-only content"
+        );
+    }
+}
+
+#[test]
+fn rejects_a_whitespace_only_candidate_action() {
+    for blank in BLANKS {
+        let mut fork = valid_fork();
+        fork["candidates"][0]["action"] = json!(blank);
+
+        let (error, message) = rejection(&fork);
+        assert_eq!(
+            error,
+            ForkValidationError::EmptyCandidateAction {
+                trajectory_id: "failed-attempt".to_owned()
+            },
+            "{blank:?}"
+        );
+        assert_eq!(
+            message,
+            "invalid decision fork: candidate 'failed-attempt' has an empty or whitespace-only action"
+        );
+    }
+}
+
+#[test]
+fn keeps_non_blank_values_with_surrounding_whitespace_exactly() {
+    let mut fork = valid_fork();
+    fork["candidates"][0]["trajectory_id"] = json!(" failed-attempt ");
+    fork["shared_prefix"][0]["content"] = json!("  The repository has a failing test.\n");
+    fork["candidates"][1]["action"] = json!("\tAdd an empty-input guard.");
+
+    let loaded = load(&fork).expect("non-blank values are valid");
+    assert_eq!(loaded.candidates[0].trajectory_id, " failed-attempt ");
+    assert_eq!(
+        loaded.shared_prefix[0].content,
+        "  The repository has a failing test.\n"
+    );
+    assert_eq!(loaded.candidates[1].action, "\tAdd an empty-input guard.");
+}
+
+#[test]
+fn rejects_a_whitespace_only_fork_id_by_its_form() {
+    let mut fork = valid_fork();
+    fork["fork_id"] = json!("   ");
+
+    assert_eq!(
+        rejection(&fork).0,
+        ForkValidationError::ForkIdMissingSeparator {
+            fork_id: "   ".to_owned()
+        }
+    );
+}
+
+#[test]
+fn rejects_a_fork_id_with_leading_zeros_in_its_index() {
+    // Each fork has exactly one canonical fork_id: "task-1@3", never "@03".
+    for fork_id in ["task-1@03", "task-1@003", "task-1@0003"] {
+        let mut fork = valid_fork();
+        fork["fork_id"] = json!(fork_id);
+
+        let (error, message) = rejection(&fork);
+        assert_eq!(
+            error,
+            ForkValidationError::ForkIdIndexMismatch {
+                fork_id: fork_id.to_owned(),
+                divergence_index: 3,
+                expected: "task-1@3".to_owned(),
+            }
+        );
+        assert_eq!(
+            message,
+            format!(
+                "invalid decision fork: fork_id '{fork_id}' does not match divergence_index 3; expected 'task-1@3'"
+            )
+        );
+    }
+
+    let mut canonical = valid_fork();
+    canonical["fork_id"] = json!("task-1@3");
+    load(&canonical).expect("canonical fork_id");
+}
+
+#[test]
+fn mining_refuses_whitespace_only_ids_prefix_content_and_actions() {
+    // Trajectories built in memory skip `Trajectory::from_json`, so the
+    // mining-time fork validation must still catch blank values.
+    let (success, mut failure) = mining_pair();
+    failure.trajectory_id = " \t".to_owned();
+    assert!(matches!(
+        mine_pair(&success, &failure),
+        Err(MineError::InvalidFork(
+            ForkValidationError::EmptyTrajectoryId
+        ))
+    ));
+
+    let (mut success, mut failure) = mining_pair();
+    success.steps[1].content = "  ".to_owned();
+    failure.steps[1].content = "  ".to_owned();
+    assert!(matches!(
+        mine_pair(&success, &failure),
+        Err(MineError::InvalidFork(
+            ForkValidationError::EmptyPrefixStepContent { index: 1 }
+        ))
+    ));
+
+    let (mut success, failure) = mining_pair();
+    success.steps[3].content = "\n".to_owned();
+    assert!(matches!(
+        mine_pair(&success, &failure),
+        Err(MineError::InvalidFork(ForkValidationError::EmptyCandidateAction { ref trajectory_id }))
+            if trajectory_id == "successful-attempt"
+    ));
 }

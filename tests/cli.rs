@@ -229,7 +229,7 @@ fn cli_rejects_a_fork_id_that_does_not_match_without_writing_output() {
 }
 
 #[test]
-fn cli_mine_refuses_empty_trajectory_ids_and_prefix_content() {
+fn cli_mine_rejects_empty_trajectory_ids_and_step_content_at_load() {
     let success: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(project_root().join("fixtures/trajectories/empty-input-success.json"))
             .expect("success fixture"),
@@ -253,13 +253,13 @@ fn cli_mine_refuses_empty_trajectory_ids_and_prefix_content() {
             "empty-trajectory-id",
             success.clone(),
             empty_id,
-            "error: mined decision fork is invalid: candidate trajectory_id must not be empty\n",
+            "error: invalid trajectory: trajectory_id must not be empty or whitespace-only\n",
         ),
         (
             "empty-prefix-content",
             success_blank,
             failure_blank,
-            "error: mined decision fork is invalid: shared_prefix step 1 has empty content\n",
+            "error: invalid trajectory: step 1 has empty or whitespace-only content\n",
         ),
     ] {
         let directory = output_dir(name);
