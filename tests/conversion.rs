@@ -173,13 +173,40 @@ fn malformed_records_have_explicit_sorted_line_losses_and_valid_records_survive(
     assert!(
         first.report.issues[0]
             .message
-            .contains("key must be a string")
+            .contains("invalid JSON syntax")
     );
-    assert!(first.report.issues[1].message.contains("unknown field"));
+    assert!(first.report.issues[0].message.contains("column"));
+    assert!(
+        first.report.issues[1]
+            .message
+            .contains("record data does not match generic schema")
+    );
     assert!(first.report.issues[2].message.contains("trajectory_id"));
     assert!(first.report.issues[3].message.contains("step 0"));
-    assert!(first.report.issues[4].message.contains("unknown variant"));
+    assert!(
+        first.report.issues[4]
+            .message
+            .contains("record data does not match generic schema")
+    );
     assert_eq!(first.trajectories.len(), 2);
+}
+
+#[test]
+fn rejected_record_data_never_reaches_the_conversion_report() {
+    let sentinel = "sentinel-do-not-copy-7f3c91";
+    let mut rejected = record(0);
+    rejected["outcome"] = json!(sentinel);
+
+    let conversion = convert_generic_jsonl(&jsonl(&[rejected])).expect("rejected record");
+    let report = serde_json::to_string(&conversion.report).expect("report JSON");
+
+    assert!(!report.contains(sentinel));
+    assert_eq!(conversion.report.issues.len(), 1);
+    assert!(
+        conversion.report.issues[0]
+            .message
+            .starts_with("record data does not match generic schema at column ")
+    );
 }
 
 #[test]
@@ -198,11 +225,46 @@ fn duplicate_native_identities_are_rejected_and_reported() {
 }
 
 #[test]
+fn conflicting_duplicate_identities_reject_every_record_under_permutation() {
+    let mut conflicting = record(0);
+    conflicting["steps"][0]["content"] = json!("different observation");
+    let forward = convert_generic_jsonl(&jsonl(&[record(0), conflicting.clone(), record(1)]))
+        .expect("forward conversion");
+    let reversed = convert_generic_jsonl(&jsonl(&[conflicting, record(0), record(1)]))
+        .expect("reversed conversion");
+
+    assert_eq!(forward, reversed);
+    assert_eq!(forward.report.converted, 1);
+    assert_eq!(forward.trajectories.len(), 1);
+    assert_eq!(forward.trajectories[0].trajectory_id, "attempt-1");
+    assert_eq!(forward.report.issues.len(), 2);
+    assert_eq!(
+        forward
+            .report
+            .issues
+            .iter()
+            .map(|issue| issue.line)
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert!(
+        forward
+            .report
+            .issues
+            .iter()
+            .all(|issue| issue.message == "conflicting duplicate task_id and trajectory_id")
+    );
+}
+
+#[test]
 fn untrusted_input_limits_are_enforced_without_unbounded_reads() {
-    assert!(matches!(
-        convert_generic_jsonl(&vec![b' '; MAX_GENERIC_LOG_BYTES + 1]),
-        Err(ConversionError::InputTooLarge { .. })
-    ));
+    let oversize =
+        convert_generic_jsonl(&vec![b' '; MAX_GENERIC_LOG_BYTES + 1]).expect_err("oversize input");
+    assert!(matches!(oversize, ConversionError::InputTooLarge { .. }));
+    assert_eq!(
+        oversize.to_string(),
+        format!("generic log input exceeds {MAX_GENERIC_LOG_BYTES} bytes")
+    );
     assert!(matches!(
         convert_generic_jsonl(&[0xff]),
         Err(ConversionError::InvalidUtf8)

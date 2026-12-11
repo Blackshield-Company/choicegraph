@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -46,7 +46,7 @@ pub struct Conversion {
 
 #[derive(Debug, Error)]
 pub enum ConversionError {
-    #[error("generic log input is {actual} bytes; maximum is {maximum}")]
+    #[error("generic log input exceeds {maximum} bytes")]
     InputTooLarge { actual: usize, maximum: usize },
     #[error("generic log input is not valid UTF-8")]
     InvalidUtf8,
@@ -62,10 +62,9 @@ pub fn convert_generic_jsonl(input: &[u8]) -> Result<Conversion, ConversionError
         });
     }
     let text = std::str::from_utf8(input).map_err(|_| ConversionError::InvalidUtf8)?;
-    let mut trajectories = Vec::new();
     let mut issues = Vec::new();
     let mut records = 0;
-    let mut identities = BTreeSet::new();
+    let mut identities = BTreeMap::<(String, String), Vec<(usize, &str, Trajectory)>>::new();
 
     for (index, line) in text.split('\n').enumerate() {
         if line.trim().is_empty() {
@@ -89,19 +88,25 @@ pub fn convert_generic_jsonl(input: &[u8]) -> Result<Conversion, ConversionError
             continue;
         }
         let converted = serde_json::from_str::<GenericLogRecord>(line)
-            .map_err(|error| error.to_string())
+            .map_err(|error| {
+                let category = match error.classify() {
+                    serde_json::error::Category::Io => "JSON input/output error",
+                    serde_json::error::Category::Syntax => "invalid JSON syntax",
+                    serde_json::error::Category::Data => {
+                        "record data does not match generic schema"
+                    }
+                    serde_json::error::Category::Eof => "unexpected end of JSON",
+                };
+                format!("{category} at column {}", error.column())
+            })
             .and_then(convert_record);
         match converted {
             Ok(trajectory) => {
                 let identity = (trajectory.task_id.clone(), trajectory.trajectory_id.clone());
-                if !identities.insert(identity) {
-                    issues.push(ConversionIssue {
-                        line: line_number,
-                        message: "duplicate task_id and trajectory_id".to_owned(),
-                    });
-                } else {
-                    trajectories.push(trajectory);
-                }
+                identities
+                    .entry(identity)
+                    .or_default()
+                    .push((line_number, line, trajectory));
             }
             Err(message) => issues.push(ConversionIssue {
                 line: line_number,
@@ -110,9 +115,30 @@ pub fn convert_generic_jsonl(input: &[u8]) -> Result<Conversion, ConversionError
         }
     }
 
+    let mut trajectories = Vec::new();
+    for (_, duplicates) in identities {
+        if duplicates.iter().all(|(_, raw, _)| *raw == duplicates[0].1) {
+            let mut duplicates = duplicates.into_iter();
+            trajectories.push(duplicates.next().expect("one record").2);
+            for (line, _, _) in duplicates {
+                issues.push(ConversionIssue {
+                    line,
+                    message: "duplicate task_id and trajectory_id".to_owned(),
+                });
+            }
+        } else {
+            for (line, _, _) in duplicates {
+                issues.push(ConversionIssue {
+                    line,
+                    message: "conflicting duplicate task_id and trajectory_id".to_owned(),
+                });
+            }
+        }
+    }
     trajectories.sort_by(|left, right| {
         (&left.task_id, &left.trajectory_id).cmp(&(&right.task_id, &right.trajectory_id))
     });
+    issues.sort_by_key(|issue| issue.line);
     let report = ConversionReport {
         format: "choicegraph.conversion-report".to_owned(),
         version: FORMAT_VERSION,
