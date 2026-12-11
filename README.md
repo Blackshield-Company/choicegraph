@@ -8,7 +8,7 @@ Choicegraph is an experimental, local-only Rust CLI and library for mining **ver
 
 ## What works
 
-- Reads the versioned `choicegraph.trajectory` JSON format and converts a bounded, generic JSONL log shape into native trajectory JSONL staging output with explicit per-line loss reports. The `mine` command does not read that JSONL staging format yet.
+- Reads the versioned `choicegraph.trajectory` JSON format and converts a bounded, generic JSONL log shape into native trajectory JSONL with explicit per-line loss reports. `mine --jsonl` and `mine --directory` read that JSONL directly.
 - Requires at least two attempts at the same task with an exact shared prefix.
 - Requires all outcomes to be verified, with at least one success and one failure.
 - Extracts the first action-to-action divergence into versioned `choicegraph.decision-fork` JSON.
@@ -57,7 +57,7 @@ cargo run -- mine \
   --report target/example-report.json
 ```
 
-For a directory, use `mine --directory DIRECTORY --output FORKS.jsonl`. Direct child `.json` files are loaded in sorted file-name order; other files are ignored. Each task must have at least two attempts. Batch output is decision-fork JSONL, and the report lists every file, mining errors, attempts omitted by deterministic pairwise fallback, and source paths for each fork. Valid forks are still written when other files fail, and the command exits with code 1 after writing the report.
+For a directory, use `mine --directory DIRECTORY --output FORKS.jsonl`. Direct child `.json` files and `.jsonl` files (one trajectory per line, such as `convert` output) are loaded in sorted file-name order; other files are ignored. Each task must have at least two attempts. Batch output is decision-fork JSONL, and the report lists every file, mining errors, attempts omitted by deterministic pairwise fallback, and source paths for each fork. Valid forks are still written when other files fail, and the command exits with code 1 after writing the report.
 
 Export every fork in the batch dataset in canonical `fork_id` order:
 
@@ -85,7 +85,7 @@ cargo run --locked -- convert \
   --report target/example-conversion.json
 ```
 
-The converter accepts only the generic shape in [FORMATS.md](docs/FORMATS.md); it does not claim compatibility with external log formats. Invalid records are listed by input line, valid records are still written, and any rejected record makes the command exit with code 1. Native trajectory JSONL is a staging format that `mine` cannot read yet; split records into individual JSON documents before mining. Output includes outcomes and evidence and is not a training export.
+The converter accepts only the generic shape in [FORMATS.md](docs/FORMATS.md); it does not claim compatibility with external log formats. Invalid records are listed by input line, valid records are still written, and any rejected record makes the command exit with code 1. Mine the converted output directly with `choicegraph mine --jsonl OUTPUT.jsonl --output FORKS.jsonl`, or put it in a directory and use `mine --directory`. Each JSONL line is validated like a single trajectory document and is reported as `FILE.jsonl:LINE`. Output includes outcomes and evidence and is not a training export.
 
 ## Library
 

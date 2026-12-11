@@ -1,3 +1,7 @@
+## Unreleased
+
+- Add `mine --jsonl FILE.jsonl` and let `mine --directory` load `.jsonl` files, so the native trajectory JSONL written by `convert` can be mined directly. Records are validated per line and reported as `FILE.jsonl:LINE`; an empty JSONL file is an error. Existing JSON inputs, formats, and fork rules are unchanged.
+
 # Changelog
 
 ## Unreleased

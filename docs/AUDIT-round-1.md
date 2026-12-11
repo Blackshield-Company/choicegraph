@@ -49,3 +49,5 @@ Round 2 review disposition:
 - Deferred #6: hard-link identity comparison for output collisions remains unimplemented; canonical paths and symlinks are still checked.
 - Deferred #8: chat messages retain the documented direct step-to-role mapping and may not alternate roles; no trainer compatibility is claimed.
 - Deferred #10: additional exact-limit, CRLF, oversized-conversion CLI, and invalid-later-dataset-fork test coverage remains future hardening. Existing tests cover malformed datasets without output and export self-overwrite refusal.
+
+- Superseded: converted native JSONL is no longer staging-only; `mine --jsonl` and `mine --directory` read it.
