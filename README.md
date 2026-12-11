@@ -50,7 +50,7 @@ cargo run -- mine \
   --report target/example-report.json
 ```
 
-For a directory, use `mine --directory DIRECTORY --output FORKS.jsonl`. Direct child `.json` files are loaded in sorted file-name order; other files are ignored. Each task must have at least two attempts. Batch output is decision-fork JSONL, and the report lists every file, mining errors, and source paths for each fork. Valid forks are still written when other files fail, and the command exits with code 1 after writing the report.
+For a directory, use `mine --directory DIRECTORY --output FORKS.jsonl`. Direct child `.json` files are loaded in sorted file-name order; other files are ignored. Each task must have at least two attempts. Batch output is decision-fork JSONL, and the report lists every file, mining errors, attempts omitted by deterministic pairwise fallback, and source paths for each fork. Valid forks are still written when other files fail, and the command exits with code 1 after writing the report.
 
 Inspect the batch dataset and the preference export together:
 

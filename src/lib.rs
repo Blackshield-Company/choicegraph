@@ -636,6 +636,7 @@ pub struct BatchMining {
     pub forks: Vec<DecisionFork>,
     pub sources: Vec<ForkSources>,
     pub errors: Vec<BatchError>,
+    pub skipped: Vec<BatchError>,
 }
 
 #[derive(Debug, Error)]
@@ -781,6 +782,7 @@ pub fn mine_batch(trajectories: &[SourcedTrajectory]) -> BatchMining {
         forks: Vec::new(),
         sources: Vec::new(),
         errors: Vec::new(),
+        skipped: Vec::new(),
     };
     for (task_id, mut group) in grouped {
         group.sort_by(|left, right| {
@@ -808,7 +810,45 @@ pub fn mine_batch(trajectories: &[SourcedTrajectory]) -> BatchMining {
             });
             continue;
         }
-        match mine_all(group.iter().map(|sourced| &sourced.trajectory).collect()) {
+        let group_result = mine_all(group.iter().map(|sourced| &sourced.trajectory).collect());
+        let (result, skipped) = match group_result {
+            Ok(fork) => (Ok(fork), Vec::new()),
+            Err(group_error) => {
+                let mut fallback = None;
+                for left in 0..group.len() {
+                    for right in left + 1..group.len() {
+                        if let Ok(fork) =
+                            mine_all(vec![&group[left].trajectory, &group[right].trajectory])
+                        {
+                            fallback = Some((left, right, fork));
+                            break;
+                        }
+                    }
+                    if fallback.is_some() {
+                        break;
+                    }
+                }
+                if let Some((left, right, fork)) = fallback {
+                    let skipped = group
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, _)| *index != left && *index != right)
+                        .map(|(_, sourced)| BatchError {
+                            task_id: task_id.to_owned(),
+                            sources: vec![sourced.source.clone()],
+                            message: format!(
+                                "skipped after mining all attempts failed: {group_error}"
+                            ),
+                        })
+                        .collect();
+                    (Ok(fork), skipped)
+                } else {
+                    (Err(group_error), Vec::new())
+                }
+            }
+        };
+        batch.skipped.extend(skipped);
+        match result {
             Ok(fork) => {
                 let references = fork
                     .candidates
@@ -846,6 +886,13 @@ pub fn mine_batch(trajectories: &[SourcedTrajectory]) -> BatchMining {
         .sources
         .sort_by(|left, right| left.fork_id.cmp(&right.fork_id));
     batch.errors.sort_by(|left, right| {
+        (&left.task_id, &left.sources, &left.message).cmp(&(
+            &right.task_id,
+            &right.sources,
+            &right.message,
+        ))
+    });
+    batch.skipped.sort_by(|left, right| {
         (&left.task_id, &left.sources, &left.message).cmp(&(
             &right.task_id,
             &right.sources,

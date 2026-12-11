@@ -187,6 +187,7 @@ struct ValidationReport<'a> {
     files: Vec<FileValidation>,
     forks: &'a [ForkSources],
     errors: &'a [BatchError],
+    skipped: &'a [BatchError],
 }
 
 fn run_batch_mine(
@@ -280,6 +281,7 @@ fn run_batch_mine(
             files,
             forks: &batch.sources,
             errors: &batch.errors,
+            skipped: &batch.skipped,
         };
         let mut json = serde_json::to_string_pretty(&validation)?;
         json.push('\n');

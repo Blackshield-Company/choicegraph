@@ -165,6 +165,9 @@ The report defaults to the output path with its extension replaced by `.report.j
 | `files` | array | Every selected input in source-path order, with `path`, boolean `valid`, and string `error` when parsing or reading failed. |
 | `forks` | array | One entry per emitted fork, containing `fork_id` and candidate-ordered `sources`. Each source has a stable manifest or directory-relative `path` and its `trajectory_id`. |
 | `errors` | array | Task-level mining errors with `task_id`, sorted source `sources`, and a human-readable `message`. |
+| `skipped` | array | Attempts omitted by pairwise fallback, with the same fields as `errors` and a message explaining the group-level failure. |
+
+If mining an entire task group fails, batch mining tries trajectory pairs in deterministic trajectory-ID/source order and uses the first minable pair. Every other attempt is listed in `skipped`; this prevents a third attempt with a duplicate divergence action or an earlier observation divergence from destroying a pair that mined successfully on its own. Direct `mine_trajectories` calls remain all-or-nothing.
 
 Read and parse failures do not prevent other files from being mined. The dataset and report are each published atomically even when validation fails; the CLI then exits with code 1. Task-level failures, including non-pair groups and duplicate candidates, are reported without emitting a fork for that task.
 

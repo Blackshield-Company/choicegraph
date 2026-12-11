@@ -316,6 +316,40 @@ fn batch_mining_reports_non_pair_task_groups() {
 }
 
 #[test]
+fn batch_third_attempt_does_not_destroy_a_minable_pair() {
+    let (success, failure) = contrasting_trajectories();
+    let sourced = |source: &str, trajectory: Trajectory| SourcedTrajectory {
+        source: source.to_owned(),
+        trajectory,
+    };
+    let baseline = mine_batch(&[
+        sourced("success.json", success.clone()),
+        sourced("failure.json", failure.clone()),
+    ]);
+
+    for earlier_observation in [false, true] {
+        let mut third = failure.clone();
+        third.trajectory_id = "zzz-third".to_owned();
+        if earlier_observation {
+            third.steps[2].content = "A different observation.".to_owned();
+        } else {
+            third.steps[3].content = failure.steps[3].content.clone();
+        }
+        let batch = mine_batch(&[
+            sourced("success.json", success.clone()),
+            sourced("failure.json", failure.clone()),
+            sourced("third.json", third),
+        ]);
+
+        assert!(batch.errors.is_empty());
+        assert_eq!(batch.forks, baseline.forks);
+        assert_eq!(batch.skipped.len(), 1);
+        assert_eq!(batch.skipped[0].sources, ["third.json"]);
+        assert!(batch.skipped[0].message.contains("skipped"));
+    }
+}
+
+#[test]
 fn dataset_export_dedups_identical_forks_in_any_candidate_order() {
     let (success, failure) = contrasting_trajectories();
     let fork = mine_pair(&success, &failure).expect("decision fork");
