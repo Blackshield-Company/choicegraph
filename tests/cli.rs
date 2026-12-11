@@ -332,6 +332,24 @@ fn cli_mine_rejects_whitespace_only_trajectory_fixtures_at_load() {
 }
 
 #[test]
+fn cli_usage_errors_exit_with_code_two() {
+    for arguments in [
+        vec![],
+        vec!["mine"],
+        vec!["export", "fixtures/forks/swapped-candidates.json"],
+        vec!["unknown"],
+    ] {
+        let output = run_cli(&arguments);
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+        assert!(output.stdout.is_empty(), "{arguments:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("Usage:"),
+            "{arguments:?}"
+        );
+    }
+}
+
+#[test]
 fn cli_export_rejects_whitespace_only_fork_fixtures_without_writing_output() {
     for (fixture, expected) in [
         (

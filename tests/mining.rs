@@ -219,7 +219,11 @@ fn trajectory_json_rejects_malformed_and_unsupported_documents() {
 #[test]
 fn exports_chosen_and_rejected_actions_without_outcome_labels() {
     let (success, failure) = contrasting_trajectories();
-    let fork = mine_pair(&success, &failure).expect("decision fork");
+    let mut fork = mine_pair(&success, &failure).expect("decision fork");
+    for candidate in &mut fork.candidates {
+        candidate.hidden_outcome.evidence =
+            format!("private-label-for-{}", candidate.trajectory_id);
+    }
 
     let pair = preference_pair(&fork).expect("preference pair");
     assert_eq!(pair.task_id, "task-1");
@@ -234,7 +238,39 @@ fn exports_chosen_and_rejected_actions_without_outcome_labels() {
     let value: serde_json::Value = serde_json::from_str(&jsonl).expect("JSONL object");
     assert_eq!(value["chosen"], "Add an empty-input guard.");
     assert_eq!(value["rejected"], "Delete the parser.");
-    assert!(value.get("candidates").is_none());
-    assert!(value.get("hidden_outcome").is_none());
-    assert!(value.get("outcome").is_none());
+    let mut keys = value
+        .as_object()
+        .expect("preference object")
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["chosen", "fork_id", "rejected", "shared_prefix", "task_id"]
+    );
+    for step in value["shared_prefix"].as_array().expect("prefix steps") {
+        let mut step_keys = step
+            .as_object()
+            .expect("prefix step")
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        step_keys.sort_unstable();
+        assert_eq!(step_keys, ["content", "kind"]);
+    }
+    for candidate in &fork.candidates {
+        assert!(!jsonl.contains(&candidate.trajectory_id));
+        assert!(!jsonl.contains(&candidate.hidden_outcome.evidence));
+    }
+    for hidden_field in [
+        "candidates",
+        "hidden_outcome",
+        "outcome",
+        "evidence",
+        "verified",
+        "status",
+    ] {
+        assert!(!jsonl.contains(hidden_field), "leaked {hidden_field}");
+    }
 }

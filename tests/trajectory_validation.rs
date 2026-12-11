@@ -127,6 +127,22 @@ fn keeps_non_blank_values_with_surrounding_whitespace_exactly() {
 }
 
 #[test]
+fn rejects_unknown_fields_and_step_kinds() {
+    let mut unknown = valid_trajectory();
+    unknown["unexpected"] = json!(true);
+    assert!(matches!(
+        load(&unknown),
+        Err(FormatError::MalformedTrajectory(_))
+    ));
+
+    let mut unknown_step = valid_trajectory();
+    unknown_step["steps"][0]["kind"] = json!("thought");
+    let error = load(&unknown_step).expect_err("unknown step kind");
+    assert!(matches!(error, FormatError::MalformedTrajectory(_)));
+    assert!(error.to_string().contains("unknown variant `thought`"));
+}
+
+#[test]
 fn accepts_a_trajectory_with_zero_steps() {
     // Zero steps is a valid (if unminable) record of an attempt; mining
     // rejects it later because there is no shared prefix.
