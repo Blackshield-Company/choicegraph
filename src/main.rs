@@ -9,7 +9,7 @@ use std::{
 use choicegraph::{
     BatchError, DatasetError, DecisionFork, ExportError, ForkSources, FormatError, MineError,
     SourcedTrajectory, Trajectory, decision_forks_jsonl, inspect_dataset, mine_batch, mine_pair,
-    preference_pair, preference_pair_jsonl,
+    preference_pairs, preference_pairs_jsonl,
 };
 use clap::{Parser, Subcommand};
 use serde::{Serialize, de::DeserializeOwned};
@@ -27,7 +27,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Mine one decision fork from two attempts at the same task.
+    /// Mine decision forks from parallel attempts at the same task.
     Mine {
         #[arg(
             value_name = "LEFT_TRAJECTORY",
@@ -60,7 +60,7 @@ enum Command {
         )]
         report: Option<PathBuf>,
     },
-    /// Export one decision fork as a preference-pair JSONL record.
+    /// Export one decision fork as preference-pair JSONL.
     Export {
         #[arg(value_name = "DECISION_FORK")]
         input: PathBuf,
@@ -326,10 +326,14 @@ fn run(cli: Cli) -> Result<String, CliError> {
         } => run_batch_mine(directory, manifest, output, report),
         Command::Export { input, output } => {
             let fork = DecisionFork::from_json(&read_text(&input)?)?;
-            let pair = preference_pair(&fork)?;
-            let jsonl = preference_pair_jsonl(&pair)?;
+            let pairs = preference_pairs(&fork)?;
+            let pair_count = pairs.len();
+            let jsonl = preference_pairs_jsonl(&pairs)?;
             write_text(&output, jsonl)?;
-            Ok(format!("wrote preference pair to {}", output.display()))
+            Ok(format!(
+                "wrote {pair_count} preference pair(s) to {}",
+                output.display()
+            ))
         }
         Command::Inspect {
             dataset,

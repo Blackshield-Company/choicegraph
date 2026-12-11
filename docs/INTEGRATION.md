@@ -35,7 +35,7 @@ Stressforge can supply future scenarios where an agent must recover after a faul
 - Verify that one branch restores expected behavior while the contrasting branch remains broken or regresses.
 - Preserve the fault and recovery evidence in hidden outcomes for preference construction.
 
-The current pairwise miner can accept such data only when it already fits version 1's first-action-divergence rules. Rich recovery graphs, multiple forks per trajectory, and recovery-specific metadata require future format and mining work.
+The current miner can accept such data only when it already fits version 1's first-action-divergence rules. Rich recovery graphs, multiple forks per trajectory, and recovery-specific metadata require future format and mining work.
 
 ## ATIF adapter
 

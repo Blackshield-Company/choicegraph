@@ -92,14 +92,14 @@ fn rejects_an_empty_fork_id() {
 }
 
 #[test]
-fn rejects_fewer_or_more_than_two_candidates() {
+fn rejects_fewer_than_two_candidates_and_accepts_n_way_forks() {
     let mut one = valid_fork();
     one["candidates"].as_array_mut().expect("candidates").pop();
     let (error, message) = rejection(&one);
     assert_eq!(error, ForkValidationError::CandidateCount { count: 1 });
     assert_eq!(
         message,
-        "invalid decision fork: expected exactly 2 candidates, found 1"
+        "invalid decision fork: expected at least 2 candidates, found 1"
     );
 
     let mut none = valid_fork();
@@ -115,8 +115,12 @@ fn rejects_fewer_or_more_than_two_candidates() {
         .as_array_mut()
         .expect("candidates")
         .push(extra);
-    let (error, _) = rejection(&three);
-    assert_eq!(error, ForkValidationError::CandidateCount { count: 3 });
+    let loaded = load(&three).expect("three contrasting candidates");
+    assert_eq!(loaded.candidates.len(), 3);
+    assert!(loaded.candidates.iter().any(|candidate| {
+        candidate.trajectory_id == "third-attempt"
+            && candidate.hidden_outcome.status == OutcomeStatus::Failure
+    }));
 }
 
 #[test]
@@ -255,7 +259,7 @@ fn rejects_candidate_outcomes_that_do_not_contrast() {
     assert_eq!(error, ForkValidationError::NoContrastingOutcomes);
     assert_eq!(
         message,
-        "invalid decision fork: candidate outcomes do not contrast; expected one success and one failure"
+        "invalid decision fork: candidate outcomes do not contrast; expected at least one success and one failure"
     );
 }
 

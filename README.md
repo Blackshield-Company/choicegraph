@@ -2,18 +2,18 @@
 
 # Choicegraph
 
-Choicegraph is an experimental, local-only Rust CLI and library for mining **verified decision forks** from two parallel agent trajectories. It finds the first point where attempts at the same task choose different actions and turns that point into evaluation data or a simple preference pair.
+Choicegraph is an experimental, local-only Rust CLI and library for mining **verified decision forks** from parallel agent trajectories. It finds the first point where attempts at the same task choose different actions and turns that point into evaluation data or preference pairs.
 
-> **Experimental status:** this is a small scaffold, not a complete training platform. It supports pairwise, exact-step alignment only. It does not call models, run benchmarks, train models, or provide ATIF compatibility.
+> **Experimental status:** this is a small scaffold, not a complete training platform. It supports pairwise and N-way exact-step alignment only. It does not call models, run benchmarks, train models, or provide ATIF compatibility.
 
 ## What works
 
 - Reads the versioned `choicegraph.trajectory` JSON format.
-- Requires two attempts at the same task with an exact shared prefix.
-- Requires one verified success and one verified failure.
+- Requires at least two attempts at the same task with an exact shared prefix.
+- Requires all outcomes to be verified, with at least one success and one failure.
 - Extracts the first action-to-action divergence into versioned `choicegraph.decision-fork` JSON.
 - Preserves both candidate actions and their hidden outcome labels in the fork file.
-- Exports one simple preference-pair JSONL record with a successful `chosen` action and failed `rejected` action; outcome labels are omitted from this export.
+- Exports preference-pair JSONL with successful `chosen` and failed `rejected` actions; N-way forks emit every success/failure combination and omit outcome labels.
 - Produces deterministic output regardless of trajectory argument order.
 - Batch-mines directory or JSON-manifest inputs grouped by `task_id`, with stable source references and per-file validation reports.
 - Deduplicates identical forks and rejects conflicting definitions that reuse a `fork_id`; all dataset writes are atomic.
@@ -50,7 +50,7 @@ cargo run -- mine \
   --report target/example-report.json
 ```
 
-For a directory, use `mine --directory DIRECTORY --output FORKS.jsonl`. Direct child `.json` files are loaded in sorted file-name order; other files are ignored. Each task must have exactly two attempts in this pairwise release. Batch output is decision-fork JSONL, and the report lists every file, mining errors, and source paths for each fork. Valid forks are still written when other files fail, and the command exits with code 1 after writing the report.
+For a directory, use `mine --directory DIRECTORY --output FORKS.jsonl`. Direct child `.json` files are loaded in sorted file-name order; other files are ignored. Each task must have at least two attempts. Batch output is decision-fork JSONL, and the report lists every file, mining errors, and source paths for each fork. Valid forks are still written when other files fail, and the command exits with code 1 after writing the report.
 
 Inspect the batch dataset and the preference export together:
 
@@ -65,7 +65,7 @@ Inspection exits with code 1 after writing its report if it finds semantically i
 
 ## Library
 
-The crate exposes trajectory and fork models, `common_prefix`, `mine_pair`, `preference_pair`, and deterministic JSONL serialization. The CLI in `src/main.rs` is a thin wrapper around this library.
+The crate exposes trajectory and fork models, `common_prefix`, `mine_pair`, `mine_trajectories`, `mine_batch`, preference conversion, inspection, deduplication, and deterministic JSONL serialization. The CLI in `src/main.rs` is a thin wrapper around this library.
 
 ## Development checks
 

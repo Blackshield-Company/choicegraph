@@ -5,7 +5,7 @@ Choicegraph is an experimental scaffold. The roadmap prioritizes trustworthy dat
 ## Current tracer bullet
 
 - [x] Versioned native trajectory and decision-fork JSON.
-- [x] Deterministic pairwise exact-prefix alignment.
+- [x] Deterministic pairwise and N-way exact-prefix alignment.
 - [x] First action/action divergence extraction.
 - [x] Verified contrasting-outcome requirements and hidden-label preservation.
 - [x] Simple preference-pair JSONL export.
@@ -22,7 +22,7 @@ Choicegraph is an experimental scaffold. The roadmap prioritizes trustworthy dat
 
 ## Then: richer forks
 
-- Support N-way attempts and more than two contrasting candidates.
+- [x] Support N-way attempts and more than two contrasting candidates.
 - Add configurable normalization before alignment without weakening provenance.
 - Mine multiple decision points and recovery forks from long trajectories.
 - Use Stressforge scenarios to test recovery choices, not just initial success/failure choices.

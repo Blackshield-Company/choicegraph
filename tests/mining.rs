@@ -1,8 +1,9 @@
 use choicegraph::{
-    DECISION_FORK_FORMAT, DatasetError, FORMAT_VERSION, FormatError, MineError, Outcome,
-    OutcomeStatus, SourcedTrajectory, Step, StepKind, TRAJECTORY_FORMAT, Trajectory,
-    TrajectoryValidationError, common_prefix, decision_forks_jsonl, dedup_forks, inspect_dataset,
-    mine_batch, mine_pair, preference_pair, preference_pair_jsonl,
+    DECISION_FORK_FORMAT, DatasetError, ExportError, FORMAT_VERSION, ForkValidationError,
+    FormatError, MineError, Outcome, OutcomeStatus, SourcedTrajectory, Step, StepKind,
+    TRAJECTORY_FORMAT, Trajectory, TrajectoryValidationError, common_prefix, decision_forks_jsonl,
+    dedup_forks, inspect_dataset, mine_batch, mine_pair, mine_trajectories, preference_pair,
+    preference_pair_jsonl, preference_pairs, preference_pairs_jsonl,
 };
 
 fn trajectory(id: &str, status: OutcomeStatus, steps: Vec<Step>) -> Trajectory {
@@ -166,6 +167,76 @@ fn produces_identical_json_regardless_of_input_order() {
     );
     assert_eq!(forward.candidates[0].trajectory_id, "failed-attempt");
     assert_eq!(forward.candidates[1].trajectory_id, "successful-attempt");
+}
+
+#[test]
+fn n_way_mining_is_deterministic_and_exports_every_contrast() {
+    let (success, failure) = contrasting_trajectories();
+    let mut other_failure = failure.clone();
+    other_failure.trajectory_id = "other-failed-attempt".to_owned();
+    other_failure.steps[3].content = "Rewrite the parser without a regression test.".to_owned();
+
+    let forward = mine_trajectories(&[success.clone(), other_failure.clone(), failure.clone()])
+        .expect("three-way decision fork");
+    let reversed = mine_trajectories(&[failure.clone(), success.clone(), other_failure.clone()])
+        .expect("reversed three-way decision fork");
+
+    assert_eq!(forward, reversed);
+    assert_eq!(forward.fork_id, "task-1@3");
+    assert_eq!(forward.candidates.len(), 3);
+    let pairs = preference_pairs(&forward).expect("N-way preference pairs");
+    assert_eq!(pairs.len(), 2);
+    assert_eq!(pairs[0].rejected, "Delete the parser.");
+    assert_eq!(
+        pairs[1].rejected,
+        "Rewrite the parser without a regression test."
+    );
+    assert_eq!(
+        preference_pairs_jsonl(&pairs).expect("N-way JSONL"),
+        preference_pairs_jsonl(&preference_pairs(&reversed).expect("reversed pairs"))
+            .expect("reversed JSONL")
+    );
+    assert!(matches!(
+        preference_pair(&forward),
+        Err(ExportError::RequiresVerifiedContrast)
+    ));
+
+    let sourced = |source: &str, trajectory: Trajectory| SourcedTrajectory {
+        source: source.to_owned(),
+        trajectory,
+    };
+    let batch = mine_batch(&[
+        sourced("success.json", success),
+        sourced("other.json", other_failure),
+        sourced("failure.json", failure),
+    ]);
+    assert!(batch.errors.is_empty());
+    assert_eq!(batch.forks.len(), 1);
+    assert_eq!(batch.forks[0].candidates.len(), 3);
+    assert_eq!(batch.sources[0].sources.len(), 3);
+}
+
+#[test]
+fn n_way_mining_rejects_duplicate_candidates_and_small_inputs() {
+    let (success, failure) = contrasting_trajectories();
+    let mut duplicate = failure.clone();
+    duplicate.trajectory_id = success.trajectory_id.clone();
+    duplicate.steps[3].content = "Rewrite the parser.".to_owned();
+
+    assert!(matches!(
+        mine_trajectories(&[success.clone(), failure.clone(), duplicate]),
+        Err(MineError::InvalidFork(
+            ForkValidationError::DuplicateTrajectoryId { ref trajectory_id }
+        )) if trajectory_id == "successful-attempt"
+    ));
+    assert!(matches!(
+        mine_trajectories(&[success]),
+        Err(MineError::NotEnoughTrajectories { count: 1 })
+    ));
+    assert!(matches!(
+        mine_trajectories(&[]),
+        Err(MineError::NotEnoughTrajectories { count: 0 })
+    ));
 }
 
 #[test]

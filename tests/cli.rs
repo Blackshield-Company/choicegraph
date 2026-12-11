@@ -389,6 +389,64 @@ fn cli_batch_mines_a_directory_deterministically() {
 }
 
 #[test]
+fn cli_mines_and_exports_an_n_way_fork() {
+    let directory = output_dir("n-way");
+    let input = directory.join("input");
+    fs::create_dir(&input).expect("N-way input directory");
+    for fixture in ["empty-input-success.json", "empty-input-failure.json"] {
+        fs::copy(
+            project_root().join("fixtures/trajectories").join(fixture),
+            input.join(fixture),
+        )
+        .expect("copy trajectory");
+    }
+    let mut third: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(project_root().join("fixtures/trajectories/empty-input-failure.json"))
+            .expect("failure fixture"),
+    )
+    .expect("failure JSON");
+    third["trajectory_id"] = serde_json::json!("attempt-rewrite-parser");
+    third["steps"][3]["content"] =
+        serde_json::json!("Rewrite the parser without adding a regression test.");
+    fs::write(input.join("third.json"), third.to_string()).expect("third trajectory");
+    let dataset = directory.join("forks.jsonl");
+    let report = directory.join("report.json");
+
+    let mine = run_cli(&[
+        "mine",
+        "--directory",
+        input.to_str().expect("UTF-8 input path"),
+        "--output",
+        dataset.to_str().expect("UTF-8 dataset path"),
+        "--report",
+        report.to_str().expect("UTF-8 report path"),
+    ]);
+
+    assert!(
+        mine.status.success(),
+        "N-way mine failed: {}",
+        String::from_utf8_lossy(&mine.stderr)
+    );
+    let fork_json = fs::read_to_string(&dataset).expect("N-way dataset");
+    let fork: serde_json::Value = serde_json::from_str(&fork_json).expect("N-way fork");
+    assert_eq!(fork["candidates"].as_array().expect("candidates").len(), 3);
+    let fork_path = directory.join("fork.json");
+    fs::write(&fork_path, &fork_json).expect("single N-way fork");
+    let preferences = directory.join("pairs.jsonl");
+    let export = run_cli(&[
+        "export",
+        fork_path.to_str().expect("UTF-8 fork path"),
+        "--output",
+        preferences.to_str().expect("UTF-8 preferences path"),
+    ]);
+    assert!(export.status.success());
+    let pairs = fs::read_to_string(&preferences).expect("N-way preferences");
+    assert_eq!(pairs.lines().count(), 2);
+    assert!(!pairs.contains("hidden_outcome"));
+    assert!(!pairs.contains("verified result"));
+}
+
+#[test]
 fn cli_batch_reports_a_malformed_file_and_keeps_valid_forks() {
     let directory = output_dir("batch-malformed");
     let input = directory.join("input");

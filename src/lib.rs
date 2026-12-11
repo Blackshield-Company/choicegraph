@@ -163,23 +163,26 @@ impl DecisionFork {
         if self.fork_id.is_empty() {
             return Err(ForkValidationError::EmptyForkId);
         }
-        let [first, second] = self.candidates.as_slice() else {
+        if self.candidates.len() < 2 {
             return Err(ForkValidationError::CandidateCount {
                 count: self.candidates.len(),
             });
-        };
-        let (first, second) = if candidate_order_key(first) <= candidate_order_key(second) {
-            (first, second)
-        } else {
-            (second, first)
-        };
-        if is_blank(&first.trajectory_id) || is_blank(&second.trajectory_id) {
+        }
+        let mut candidates = self.candidates.iter().collect::<Vec<_>>();
+        candidates
+            .sort_by(|left, right| candidate_order_key(left).cmp(&candidate_order_key(right)));
+        if candidates
+            .iter()
+            .any(|candidate| is_blank(&candidate.trajectory_id))
+        {
             return Err(ForkValidationError::EmptyTrajectoryId);
         }
-        if first.trajectory_id == second.trajectory_id {
-            return Err(ForkValidationError::DuplicateTrajectoryId {
-                trajectory_id: first.trajectory_id.clone(),
-            });
+        for pair in candidates.windows(2) {
+            if pair[0].trajectory_id == pair[1].trajectory_id {
+                return Err(ForkValidationError::DuplicateTrajectoryId {
+                    trajectory_id: pair[0].trajectory_id.clone(),
+                });
+            }
         }
         if self.divergence_index != self.shared_prefix.len() {
             return Err(ForkValidationError::DivergenceIndexMismatch {
@@ -198,24 +201,35 @@ impl DecisionFork {
         {
             return Err(ForkValidationError::EmptyPrefixStepContent { index });
         }
-        for candidate in [first, second] {
+        for candidate in &candidates {
             if is_blank(&candidate.action) {
                 return Err(ForkValidationError::EmptyCandidateAction {
                     trajectory_id: candidate.trajectory_id.clone(),
                 });
             }
         }
-        if first.action == second.action {
-            return Err(ForkValidationError::IdenticalCandidateActions);
+        for (index, candidate) in candidates.iter().enumerate() {
+            if candidates[index + 1..]
+                .iter()
+                .any(|other| other.action == candidate.action)
+            {
+                return Err(ForkValidationError::IdenticalCandidateActions);
+            }
         }
-        for candidate in [first, second] {
+        for candidate in &candidates {
             if !candidate.hidden_outcome.verified {
                 return Err(ForkValidationError::UnverifiedOutcome {
                     trajectory_id: candidate.trajectory_id.clone(),
                 });
             }
         }
-        if first.hidden_outcome.status == second.hidden_outcome.status {
+        let has_success = candidates
+            .iter()
+            .any(|candidate| candidate.hidden_outcome.status == OutcomeStatus::Success);
+        let has_failure = candidates
+            .iter()
+            .any(|candidate| candidate.hidden_outcome.status == OutcomeStatus::Failure);
+        if !has_success || !has_failure {
             return Err(ForkValidationError::NoContrastingOutcomes);
         }
         Ok(())
@@ -271,7 +285,7 @@ pub enum ForkValidationError {
     EmptyTaskId,
     #[error("fork_id must not be empty")]
     EmptyForkId,
-    #[error("expected exactly 2 candidates, found {count}")]
+    #[error("expected at least 2 candidates, found {count}")]
     CandidateCount { count: usize },
     #[error("candidate trajectory_id must not be empty or whitespace-only")]
     EmptyTrajectoryId,
@@ -314,7 +328,7 @@ pub enum ForkValidationError {
     IdenticalCandidateActions,
     #[error("candidate '{trajectory_id}' does not have a verified outcome")]
     UnverifiedOutcome { trajectory_id: String },
-    #[error("candidate outcomes do not contrast; expected one success and one failure")]
+    #[error("candidate outcomes do not contrast; expected at least one success and one failure")]
     NoContrastingOutcomes,
 }
 
@@ -338,7 +352,7 @@ pub struct PreferencePair {
 
 #[derive(Debug, Error)]
 pub enum ExportError {
-    #[error("preference export requires one verified success and one verified failure")]
+    #[error("preference export requires verified success and failure candidates")]
     RequiresVerifiedContrast,
     #[error("cannot export invalid decision fork: {0}")]
     InvalidFork(#[source] ForkValidationError),
@@ -350,7 +364,15 @@ pub enum ExportError {
 /// [`ExportError::RequiresVerifiedContrast`]; any other semantic violation
 /// is reported as [`ExportError::InvalidFork`].
 pub fn preference_pair(fork: &DecisionFork) -> Result<PreferencePair, ExportError> {
-    if fork.candidates.len() != 2
+    let pairs = preference_pairs(fork)?;
+    if pairs.len() != 1 {
+        return Err(ExportError::RequiresVerifiedContrast);
+    }
+    Ok(pairs.into_iter().next().expect("one preference pair"))
+}
+
+pub fn preference_pairs(fork: &DecisionFork) -> Result<Vec<PreferencePair>, ExportError> {
+    if fork.candidates.len() < 2
         || fork
             .candidates
             .iter()
@@ -358,31 +380,53 @@ pub fn preference_pair(fork: &DecisionFork) -> Result<PreferencePair, ExportErro
     {
         return Err(ExportError::RequiresVerifiedContrast);
     }
-    let chosen = fork
+    let has_success = fork
         .candidates
         .iter()
-        .find(|candidate| candidate.hidden_outcome.status == OutcomeStatus::Success)
-        .ok_or(ExportError::RequiresVerifiedContrast)?;
-    let rejected = fork
+        .any(|candidate| candidate.hidden_outcome.status == OutcomeStatus::Success);
+    let has_failure = fork
         .candidates
         .iter()
-        .find(|candidate| candidate.hidden_outcome.status == OutcomeStatus::Failure)
-        .ok_or(ExportError::RequiresVerifiedContrast)?;
+        .any(|candidate| candidate.hidden_outcome.status == OutcomeStatus::Failure);
+    if !has_success || !has_failure {
+        return Err(ExportError::RequiresVerifiedContrast);
+    }
     fork.validate().map_err(ExportError::InvalidFork)?;
 
-    Ok(PreferencePair {
-        task_id: fork.task_id.clone(),
-        fork_id: fork.fork_id.clone(),
-        shared_prefix: fork.shared_prefix.clone(),
-        chosen: chosen.action.clone(),
-        rejected: rejected.action.clone(),
-    })
+    let mut candidates = fork.candidates.iter().collect::<Vec<_>>();
+    candidates.sort_by(|left, right| candidate_order_key(left).cmp(&candidate_order_key(right)));
+    let mut pairs = Vec::new();
+    for chosen in candidates
+        .iter()
+        .filter(|candidate| candidate.hidden_outcome.status == OutcomeStatus::Success)
+    {
+        for rejected in candidates
+            .iter()
+            .filter(|candidate| candidate.hidden_outcome.status == OutcomeStatus::Failure)
+        {
+            pairs.push(PreferencePair {
+                task_id: fork.task_id.clone(),
+                fork_id: fork.fork_id.clone(),
+                shared_prefix: fork.shared_prefix.clone(),
+                chosen: chosen.action.clone(),
+                rejected: rejected.action.clone(),
+            });
+        }
+    }
+    Ok(pairs)
 }
 
 pub fn preference_pair_jsonl(pair: &PreferencePair) -> Result<String, serde_json::Error> {
-    let mut json = serde_json::to_string(pair)?;
-    json.push('\n');
-    Ok(json)
+    preference_pairs_jsonl(std::slice::from_ref(pair))
+}
+
+pub fn preference_pairs_jsonl(pairs: &[PreferencePair]) -> Result<String, serde_json::Error> {
+    let mut jsonl = String::new();
+    for pair in pairs {
+        jsonl.push_str(&serde_json::to_string(pair)?);
+        jsonl.push('\n');
+    }
+    Ok(jsonl)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -585,6 +629,8 @@ pub struct BatchMining {
 
 #[derive(Debug, Error)]
 pub enum MineError {
+    #[error("expected at least 2 trajectories, found {count}")]
+    NotEnoughTrajectories { count: usize },
     #[error("invalid trajectory: {0}")]
     InvalidTrajectory(#[source] TrajectoryValidationError),
     #[error("trajectories are for different tasks: '{left}' and '{right}'")]
@@ -593,7 +639,7 @@ pub enum MineError {
     NoCommonPrefix,
     #[error("trajectory branches never diverge")]
     NoDecisionDivergence,
-    #[error("first divergence at step {index} is not between two actions")]
+    #[error("first divergence at step {index} is not exclusively between actions")]
     DivergenceIsNotAction { index: usize },
     #[error("trajectory '{trajectory_id}' does not have a verified outcome")]
     UnverifiedOutcome { trajectory_id: String },
@@ -605,21 +651,35 @@ pub enum MineError {
 
 /// Mine the first action divergence from two trajectories.
 pub fn mine_pair(left: &Trajectory, right: &Trajectory) -> Result<DecisionFork, MineError> {
-    if left.task_id != right.task_id {
-        return Err(MineError::TaskMismatch {
-            left: left.task_id.clone(),
-            right: right.task_id.clone(),
+    mine_all(vec![left, right])
+}
+
+pub fn mine_trajectories(trajectories: &[Trajectory]) -> Result<DecisionFork, MineError> {
+    mine_all(trajectories.iter().collect())
+}
+
+fn mine_all(mut trajectories: Vec<&Trajectory>) -> Result<DecisionFork, MineError> {
+    if trajectories.len() < 2 {
+        return Err(MineError::NotEnoughTrajectories {
+            count: trajectories.len(),
         });
     }
-    let (left, right) = if (left.trajectory_id.as_str(), left.outcome.status)
-        <= (right.trajectory_id.as_str(), right.outcome.status)
+    let task_id = &trajectories[0].task_id;
+    if let Some(other) = trajectories
+        .iter()
+        .find(|trajectory| trajectory.task_id != *task_id)
     {
-        (left, right)
-    } else {
-        (right, left)
-    };
+        return Err(MineError::TaskMismatch {
+            left: task_id.clone(),
+            right: other.task_id.clone(),
+        });
+    }
+    trajectories.sort_by(|left, right| {
+        (left.trajectory_id.as_str(), left.outcome.status)
+            .cmp(&(right.trajectory_id.as_str(), right.outcome.status))
+    });
 
-    for trajectory in [left, right] {
+    for trajectory in &trajectories {
         trajectory
             .validate()
             .map_err(MineError::InvalidTrajectory)?;
@@ -629,23 +689,43 @@ pub fn mine_pair(left: &Trajectory, right: &Trajectory) -> Result<DecisionFork, 
             });
         }
     }
-    if left.outcome.status == right.outcome.status {
+    let has_success = trajectories
+        .iter()
+        .any(|trajectory| trajectory.outcome.status == OutcomeStatus::Success);
+    let has_failure = trajectories
+        .iter()
+        .any(|trajectory| trajectory.outcome.status == OutcomeStatus::Failure);
+    if !has_success || !has_failure {
         return Err(MineError::NoContrastingOutcomes);
     }
 
-    let divergence_index = common_prefix(left, right);
+    let first = trajectories[0];
+    let minimum_len = trajectories
+        .iter()
+        .map(|trajectory| trajectory.steps.len())
+        .min()
+        .expect("at least two trajectories");
+    let mut divergence_index = 0;
+    while divergence_index < minimum_len
+        && trajectories
+            .iter()
+            .all(|trajectory| trajectory.steps[divergence_index] == first.steps[divergence_index])
+    {
+        divergence_index += 1;
+    }
     if divergence_index == 0 {
         return Err(MineError::NoCommonPrefix);
     }
-    let left_action = left
-        .steps
-        .get(divergence_index)
-        .ok_or(MineError::NoDecisionDivergence)?;
-    let right_action = right
-        .steps
-        .get(divergence_index)
-        .ok_or(MineError::NoDecisionDivergence)?;
-    if left_action.kind != StepKind::Action || right_action.kind != StepKind::Action {
+    if trajectories
+        .iter()
+        .any(|trajectory| trajectory.steps.len() == divergence_index)
+    {
+        return Err(MineError::NoDecisionDivergence);
+    }
+    if trajectories
+        .iter()
+        .any(|trajectory| trajectory.steps[divergence_index].kind != StepKind::Action)
+    {
         return Err(MineError::DivergenceIsNotAction {
             index: divergence_index,
         });
@@ -654,22 +734,18 @@ pub fn mine_pair(left: &Trajectory, right: &Trajectory) -> Result<DecisionFork, 
     let mut fork = DecisionFork {
         format: DECISION_FORK_FORMAT.to_owned(),
         version: FORMAT_VERSION,
-        task_id: left.task_id.clone(),
+        task_id: first.task_id.clone(),
         fork_id: String::new(),
         divergence_index,
-        shared_prefix: left.steps[..divergence_index].to_vec(),
-        candidates: vec![
-            Candidate {
-                trajectory_id: left.trajectory_id.clone(),
-                action: left_action.content.clone(),
-                hidden_outcome: left.outcome.clone(),
-            },
-            Candidate {
-                trajectory_id: right.trajectory_id.clone(),
-                action: right_action.content.clone(),
-                hidden_outcome: right.outcome.clone(),
-            },
-        ],
+        shared_prefix: first.steps[..divergence_index].to_vec(),
+        candidates: trajectories
+            .iter()
+            .map(|trajectory| Candidate {
+                trajectory_id: trajectory.trajectory_id.clone(),
+                action: trajectory.steps[divergence_index].content.clone(),
+                hidden_outcome: trajectory.outcome.clone(),
+            })
+            .collect(),
     };
     fork.fork_id = fork.expected_fork_id();
     fork.canonicalize();
@@ -706,18 +782,18 @@ pub fn mine_batch(trajectories: &[SourcedTrajectory]) -> BatchMining {
             sources.sort();
             sources
         };
-        if group.len() != 2 {
+        if group.len() < 2 {
             batch.errors.push(BatchError {
                 task_id: task_id.to_owned(),
                 sources: sources(),
                 message: format!(
-                    "expected exactly 2 trajectories for task '{task_id}', found {}",
+                    "expected at least 2 trajectories for task '{task_id}', found {}",
                     group.len()
                 ),
             });
             continue;
         }
-        match mine_pair(&group[0].trajectory, &group[1].trajectory) {
+        match mine_all(group.iter().map(|sourced| &sourced.trajectory).collect()) {
             Ok(fork) => {
                 let references = fork
                     .candidates
