@@ -390,6 +390,8 @@ pub enum ExportError {
     InvalidFork(#[source] ForkValidationError),
     #[error("preference export would create {count} pairs; maximum is {maximum}")]
     TooManyPairs { count: usize, maximum: usize },
+    #[error("preference pairs would clone more than {maximum} bytes")]
+    PairsTooLarge { maximum: usize },
 }
 
 /// Convert a decision fork into one preference pair.
@@ -409,6 +411,8 @@ pub fn preference_pair(fork: &DecisionFork) -> Result<PreferencePair<'_>, Export
     }
     Ok(pairs.into_iter().next().expect("one preference pair"))
 }
+
+pub const MAX_PREFERENCE_PAIR_BYTES: usize = 64 * 1024 * 1024;
 
 pub fn preference_pairs(fork: &DecisionFork) -> Result<Vec<PreferencePair<'_>>, ExportError> {
     if fork.candidates.len() < 2
@@ -444,6 +448,29 @@ pub fn preference_pairs(fork: &DecisionFork) -> Result<Vec<PreferencePair<'_>>, 
         return Err(ExportError::TooManyPairs {
             count: pair_count,
             maximum: MAX_PREFERENCE_PAIRS,
+        });
+    }
+    // Every pair clones the task and fork ids and two actions, so estimate the
+    // cloned bytes before allocating: the export output cap must bound memory.
+    let mut estimated_bytes = 0_usize;
+    for chosen in candidates
+        .iter()
+        .filter(|candidate| candidate.hidden_outcome.status == OutcomeStatus::Success)
+    {
+        for rejected in candidates
+            .iter()
+            .filter(|candidate| candidate.hidden_outcome.status == OutcomeStatus::Failure)
+        {
+            estimated_bytes = estimated_bytes
+                .saturating_add(fork.task_id.len())
+                .saturating_add(fork.fork_id.len())
+                .saturating_add(chosen.action.len())
+                .saturating_add(rejected.action.len());
+        }
+    }
+    if estimated_bytes > MAX_PREFERENCE_PAIR_BYTES {
+        return Err(ExportError::PairsTooLarge {
+            maximum: MAX_PREFERENCE_PAIR_BYTES,
         });
     }
     let mut pairs = Vec::with_capacity(pair_count);

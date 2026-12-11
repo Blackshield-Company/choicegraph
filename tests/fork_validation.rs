@@ -170,6 +170,22 @@ fn caps_candidate_count_and_preference_pair_expansion() {
 }
 
 #[test]
+fn rejects_pair_exports_whose_cloned_fields_exceed_the_byte_budget() {
+    let mut fork = with_candidate_count(32);
+    let long_task = "t".repeat(300_000);
+    fork["fork_id"] = json!(format!("{long_task}@3"));
+    fork["task_id"] = json!(long_task);
+    let loaded = unchecked(&fork);
+    assert!(matches!(
+        preference_pairs(&loaded),
+        Err(ExportError::PairsTooLarge { .. })
+    ));
+
+    let small = unchecked(&with_candidate_count(32));
+    assert!(preference_pairs(&small).is_ok());
+}
+
+#[test]
 fn rejects_non_adjacent_duplicate_actions_in_three_way_forks() {
     let mut fork = with_candidate_count(3);
     fork["candidates"][0]["action"] = json!("A");
