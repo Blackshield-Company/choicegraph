@@ -44,12 +44,12 @@ enum Command {
     Mine {
         #[arg(
             value_name = "LEFT_TRAJECTORY",
-            required_unless_present_any = ["directory", "manifest"]
+            required_unless_present_any = ["directory", "manifest", "jsonl"]
         )]
         left: Option<PathBuf>,
         #[arg(
             value_name = "RIGHT_TRAJECTORY",
-            required_unless_present_any = ["directory", "manifest"]
+            required_unless_present_any = ["directory", "manifest", "jsonl"]
         )]
         right: Option<PathBuf>,
         #[arg(
@@ -64,6 +64,13 @@ enum Command {
             conflicts_with_all = ["left", "right", "directory"]
         )]
         manifest: Option<PathBuf>,
+        /// Mine every trajectory in a native trajectory JSONL file, such as the output of convert.
+        #[arg(
+            long,
+            value_name = "JSONL",
+            conflicts_with_all = ["left", "right", "directory", "manifest"]
+        )]
+        jsonl: Option<PathBuf>,
         #[arg(short, long, value_name = "PATH")]
         output: PathBuf,
         #[arg(
@@ -342,6 +349,7 @@ struct ValidationReport<'a> {
 fn run_batch_mine(
     directory: Option<PathBuf>,
     manifest: Option<PathBuf>,
+    jsonl: Option<PathBuf>,
     output: PathBuf,
     report: Option<PathBuf>,
 ) -> Result<String, CliError> {
@@ -359,7 +367,7 @@ fn run_batch_mine(
             path: directory.clone(),
             source,
         })?;
-        let mut inputs = Vec::new();
+        let mut inputs: Vec<(PathBuf, String, bool)> = Vec::new();
         for entry in entries {
             let entry = entry.map_err(|source| CliError::Read {
                 path: directory.clone(),
@@ -372,7 +380,7 @@ fn run_batch_mine(
                     .is_some_and(|extension| extension == "json")
             {
                 let source = entry.file_name().to_string_lossy().into_owned();
-                inputs.push((path, source));
+                inputs.push((path, source, false));
             }
         }
         inputs
@@ -385,21 +393,35 @@ fn run_batch_mine(
         let base = manifest.parent().unwrap_or_else(|| Path::new("."));
         entries
             .into_iter()
-            .map(|source| (base.join(&source), source))
+            .map(|source| (base.join(&source), source, false))
             .collect()
+    } else if let Some(jsonl) = jsonl {
+        let source = jsonl
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| jsonl.display().to_string());
+        vec![(jsonl, source, true)]
     } else {
         Vec::new()
     };
-    if let Some((path, _)) = inputs
+    if let Some((path, _, _)) = inputs
         .iter()
-        .find(|(path, _)| report_explicit && comparable_path(path) == report_key)
+        .find(|(path, _, _)| report_explicit && comparable_path(path) == report_key)
     {
         return Err(CliError::InvalidPath(format!(
             "--report must not overwrite input '{}'",
             path.display()
         )));
     }
-    inputs.retain(|(path, _)| {
+    if let Some((path, _, _)) = inputs.iter().find(|(path, _, is_jsonl)| {
+        *is_jsonl && (comparable_path(path) == output_key || comparable_path(path) == report_key)
+    }) {
+        return Err(CliError::InvalidPath(format!(
+            "--output and --report must differ from the --jsonl input '{}'",
+            path.display()
+        )));
+    }
+    inputs.retain(|(path, _, _)| {
         let path = comparable_path(path);
         path != output_key && path != report_key
     });
@@ -407,7 +429,54 @@ fn run_batch_mine(
 
     let mut trajectories = Vec::new();
     let mut files = Vec::new();
-    for (path, source) in inputs {
+    for (path, source, is_jsonl) in inputs {
+        if is_jsonl {
+            let text = match read_bounded_text(&path, MAX_GENERIC_LOG_BYTES) {
+                Ok(text) => text,
+                Err(error) => {
+                    files.push(FileValidation {
+                        path: source,
+                        valid: false,
+                        error: Some(error.to_string()),
+                    });
+                    continue;
+                }
+            };
+            let mut lines = 0;
+            for (index, line) in text.lines().enumerate() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                lines += 1;
+                let line_source = format!("{source}:{}", index + 1);
+                match Trajectory::from_json(line) {
+                    Ok(trajectory) => {
+                        trajectories.push(SourcedTrajectory {
+                            source: line_source.clone(),
+                            trajectory,
+                        });
+                        files.push(FileValidation {
+                            path: line_source,
+                            valid: true,
+                            error: None,
+                        });
+                    }
+                    Err(error) => files.push(FileValidation {
+                        path: line_source,
+                        valid: false,
+                        error: Some(error.to_string()),
+                    }),
+                }
+            }
+            if lines == 0 {
+                files.push(FileValidation {
+                    path: source,
+                    valid: false,
+                    error: Some("no trajectory records in JSONL file".to_owned()),
+                });
+            }
+            continue;
+        }
         let result = fs::read_to_string(&path)
             .map_err(|error| format!("could not read '{}': {error}", path.display()))
             .and_then(|json| {
@@ -438,7 +507,7 @@ fn run_batch_mine(
         batch.errors.push(BatchError {
             task_id: String::new(),
             sources: Vec::new(),
-            message: "no trajectory JSON files were supplied".to_owned(),
+            message: "no trajectory JSON or JSONL files were supplied".to_owned(),
         });
     }
     let file_errors = files.iter().filter(|file| !file.valid).count();
@@ -529,10 +598,11 @@ fn run(cli: Cli) -> Result<String, CliError> {
         Command::Mine {
             directory,
             manifest,
+            jsonl,
             output,
             report,
             ..
-        } => run_batch_mine(directory, manifest, output, report),
+        } => run_batch_mine(directory, manifest, jsonl, output, report),
         Command::Export {
             input,
             dataset,

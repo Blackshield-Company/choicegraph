@@ -473,7 +473,7 @@ fn cli_empty_directory_is_an_error() {
             .expect("report JSON");
     assert_eq!(
         report["errors"][0]["message"],
-        "no trajectory JSON files were supplied"
+        "no trajectory JSON or JSONL files were supplied"
     );
 }
 

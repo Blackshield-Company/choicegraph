@@ -8,7 +8,7 @@ Choicegraph is an experimental, local-only Rust CLI and library for mining **ver
 
 ## What works
 
-- Reads the versioned `choicegraph.trajectory` JSON format and converts a bounded, generic JSONL log shape into native trajectory JSONL staging output with explicit per-line loss reports. The `mine` command does not read that JSONL staging format yet.
+- Reads the versioned `choicegraph.trajectory` JSON format and converts a bounded, generic JSONL log shape into native trajectory JSONL with explicit per-line loss reports. `mine --jsonl` reads that JSONL directly.
 - Requires at least two attempts at the same task with an exact shared prefix.
 - Requires all outcomes to be verified, with at least one success and one failure.
 - Extracts the first action-to-action divergence into versioned `choicegraph.decision-fork` JSON.
@@ -85,7 +85,7 @@ cargo run --locked -- convert \
   --report target/example-conversion.json
 ```
 
-The converter accepts only the generic shape in [FORMATS.md](docs/FORMATS.md); it does not claim compatibility with external log formats. Invalid records are listed by input line, valid records are still written, and any rejected record makes the command exit with code 1. Native trajectory JSONL is a staging format that `mine` cannot read yet; split records into individual JSON documents before mining. Output includes outcomes and evidence and is not a training export.
+The converter accepts only the generic shape in [FORMATS.md](docs/FORMATS.md); it does not claim compatibility with external log formats. Invalid records are listed by input line, valid records are still written, and any rejected record makes the command exit with code 1. Mine the converted output directly with `choicegraph mine --jsonl OUTPUT.jsonl --output FORKS.jsonl`. Each JSONL line is validated like a single trajectory document and is reported as `FILE.jsonl:LINE`. Output includes outcomes and evidence and is not a training export.
 
 ## Library
 
