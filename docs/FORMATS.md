@@ -2,7 +2,7 @@
 
 Choicegraph currently has two versioned JSON document formats and one simple JSONL export. Format identifiers and integer versions are mandatory. Version `1` readers reject unknown fields, malformed enum values, other format identifiers, and other versions.
 
-All JSON is UTF-8. Decision-fork output is deterministic pretty JSON followed by one newline. Preference output is one compact JSON object followed by one newline.
+All JSON is UTF-8. Decision-fork output is deterministic pretty JSON followed by one newline. Preference output is one compact JSON object followed by one newline. CLI outputs are published atomically by writing and flushing a temporary file in the destination directory before renaming it over the destination.
 
 ## `choicegraph.trajectory` version 1
 

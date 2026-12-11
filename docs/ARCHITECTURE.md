@@ -73,6 +73,10 @@ Prefix length is determined only by exact step equality. Canonical candidate ord
 
 `fork_id` is required to be `<task_id>@<divergence_index>`. It is deterministic but not a globally unique content hash; datasets that combine multiple pairs for one task need stronger identities before ingestion.
 
+## Output publication
+
+Every CLI output is written to a uniquely named temporary file in the destination directory, flushed, and then renamed over the destination. A failed write leaves an existing output untouched; temporary files are removed on best effort after failures.
+
 ## Outcome trust boundary
 
 Outcome verification happens upstream. Choicegraph requires `verified: true`, checks for one success and one failure, and preserves evidence, but it cannot prove that tests ran or that evidence is accurate. AgentBench is a possible future verifier, not a current dependency.
@@ -88,4 +92,3 @@ Hidden outcome labels remain in decision-fork JSON so exporters can construct pr
 - No independent outcome verifier, sandbox, agent runtime, model call, or training loop.
 - No ATIF adapter or compatibility claim.
 - No content-addressed fork IDs or collision detection across larger datasets.
-- Output writes are direct file writes, not an atomic dataset publication pipeline.
