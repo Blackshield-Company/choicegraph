@@ -71,7 +71,7 @@ Validation does not require candidates to be in canonical order. Per-candidate r
 
 Prefix length is determined only by exact step equality. Canonical candidate order is ascending trajectory ID with outcome status as a tie-breaker (`DecisionFork::canonicalize`), and struct-based Serde serialization provides stable field order. `mine_pair` and `DecisionFork::from_json` both return canonically ordered candidates, so reversing the mining arguments or swapping candidates in a fork file produces identical fork bytes, including the final newline. Preference export chooses by outcome status rather than position, so swapped candidates also export to identical JSONL bytes.
 
-`fork_id` is required to be `<task_id>@<divergence_index>`. It is deterministic but not a globally unique content hash; datasets that combine multiple pairs for one task need stronger identities before ingestion.
+`fork_id` is required to be `<task_id>@<divergence_index>`. It is deterministic but not a content hash. Dataset serialization canonicalizes and validates forks, removes exact duplicates under the same ID, and rejects conflicting content under one ID instead of choosing a winner.
 
 ## Output publication
 
@@ -88,7 +88,7 @@ Hidden outcome labels remain in decision-fork JSON so exporters can construct pr
 - Exactly two trajectories and one fork per pair.
 - Exact typed-text alignment only; no timestamp stripping, fuzzy matching, semantic alignment, or edit-distance recovery.
 - Only the first mismatch is considered, and it must immediately be two actions.
-- No multi-turn branch search, recovery-fork graph, or dataset deduplication.
+- No multi-turn branch search or recovery-fork graph.
 - No independent outcome verifier, sandbox, agent runtime, model call, or training loop.
 - No ATIF adapter or compatibility claim.
 - No content-addressed fork IDs or collision detection across larger datasets.

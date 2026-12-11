@@ -1,8 +1,8 @@
 use choicegraph::{
-    DECISION_FORK_FORMAT, FORMAT_VERSION, FormatError, MineError, Outcome, OutcomeStatus,
-    SourcedTrajectory, Step, StepKind, TRAJECTORY_FORMAT, Trajectory, TrajectoryValidationError,
-    common_prefix, decision_forks_jsonl, inspect_dataset, mine_batch, mine_pair, preference_pair,
-    preference_pair_jsonl,
+    DECISION_FORK_FORMAT, DatasetError, FORMAT_VERSION, FormatError, MineError, Outcome,
+    OutcomeStatus, SourcedTrajectory, Step, StepKind, TRAJECTORY_FORMAT, Trajectory,
+    TrajectoryValidationError, common_prefix, decision_forks_jsonl, dedup_forks, inspect_dataset,
+    mine_batch, mine_pair, preference_pair, preference_pair_jsonl,
 };
 
 fn trajectory(id: &str, status: OutcomeStatus, steps: Vec<Step>) -> Trajectory {
@@ -241,6 +241,40 @@ fn batch_mining_reports_non_pair_task_groups() {
     assert_eq!(batch.errors[0].task_id, "task-1");
     assert_eq!(batch.errors[0].sources, ["only.json"]);
     assert!(batch.errors[0].message.contains("found 1"));
+}
+
+#[test]
+fn dataset_export_dedups_identical_forks_in_any_candidate_order() {
+    let (success, failure) = contrasting_trajectories();
+    let fork = mine_pair(&success, &failure).expect("decision fork");
+    let mut swapped = fork.clone();
+    swapped.candidates.reverse();
+
+    let unique = dedup_forks(&[fork.clone(), swapped]).expect("deduplicated forks");
+
+    assert_eq!(unique, vec![fork.clone()]);
+    assert_eq!(
+        decision_forks_jsonl(&[fork.clone(), fork])
+            .expect("dataset JSONL")
+            .lines()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn dataset_export_rejects_conflicting_forks_with_the_same_id() {
+    let (success, failure) = contrasting_trajectories();
+    let fork = mine_pair(&success, &failure).expect("decision fork");
+    let mut conflicting = fork.clone();
+    conflicting.candidates[0].action = "A different failed action.".to_owned();
+
+    let error = dedup_forks(&[fork, conflicting]).expect_err("conflicting fork ID");
+
+    assert!(matches!(
+        error,
+        DatasetError::ConflictingFork { ref fork_id } if fork_id == "task-1@3"
+    ));
 }
 
 #[test]

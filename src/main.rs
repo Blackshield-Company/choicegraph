@@ -7,9 +7,9 @@ use std::{
 };
 
 use choicegraph::{
-    BatchError, DecisionFork, ExportError, ForkSources, FormatError, MineError, SourcedTrajectory,
-    Trajectory, decision_forks_jsonl, inspect_dataset, mine_batch, mine_pair, preference_pair,
-    preference_pair_jsonl,
+    BatchError, DatasetError, DecisionFork, ExportError, ForkSources, FormatError, MineError,
+    SourcedTrajectory, Trajectory, decision_forks_jsonl, inspect_dataset, mine_batch, mine_pair,
+    preference_pair, preference_pair_jsonl,
 };
 use clap::{Parser, Subcommand};
 use serde::{Serialize, de::DeserializeOwned};
@@ -98,6 +98,8 @@ enum CliError {
     Mine(#[from] MineError),
     #[error(transparent)]
     Export(#[from] ExportError),
+    #[error(transparent)]
+    Dataset(#[from] DatasetError),
     #[error("could not parse manifest '{path}': {source}")]
     Manifest {
         path: PathBuf,

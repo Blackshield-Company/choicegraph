@@ -764,20 +764,37 @@ pub fn mine_batch(trajectories: &[SourcedTrajectory]) -> BatchMining {
     batch
 }
 
-pub fn decision_forks_jsonl(forks: &[DecisionFork]) -> Result<String, serde_json::Error> {
-    let mut forks = forks.to_vec();
-    for fork in &mut forks {
-        fork.canonicalize();
-    }
-    forks.sort_by(|left, right| {
-        (&left.fork_id, &left.task_id, left.divergence_index).cmp(&(
-            &right.fork_id,
-            &right.task_id,
-            right.divergence_index,
-        ))
-    });
-    let mut jsonl = String::new();
+#[derive(Debug, Error)]
+pub enum DatasetError {
+    #[error("invalid decision fork in dataset: {0}")]
+    InvalidFork(#[from] FormatError),
+    #[error("conflicting decision forks share fork_id '{fork_id}'")]
+    ConflictingFork { fork_id: String },
+    #[error("could not serialize decision-fork dataset: {0}")]
+    Serialize(#[from] serde_json::Error),
+}
+
+pub fn dedup_forks(forks: &[DecisionFork]) -> Result<Vec<DecisionFork>, DatasetError> {
+    let mut unique = BTreeMap::new();
     for fork in forks {
+        let mut fork = fork.clone();
+        fork.canonicalize();
+        let json = serde_json::to_string(&fork)?;
+        let fork = DecisionFork::from_json(&json)?;
+        if let Some(existing) = unique.insert(fork.fork_id.clone(), fork.clone()) {
+            if existing != fork {
+                return Err(DatasetError::ConflictingFork {
+                    fork_id: fork.fork_id,
+                });
+            }
+        }
+    }
+    Ok(unique.into_values().collect())
+}
+
+pub fn decision_forks_jsonl(forks: &[DecisionFork]) -> Result<String, DatasetError> {
+    let mut jsonl = String::new();
+    for fork in dedup_forks(forks)? {
         jsonl.push_str(&serde_json::to_string(&fork)?);
         jsonl.push('\n');
     }

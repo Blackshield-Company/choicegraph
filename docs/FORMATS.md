@@ -153,7 +153,7 @@ Identical branches, a branch that ends before an action divergence, a missing co
 
 `choicegraph mine --manifest MANIFEST --output FORKS.jsonl` reads a JSON array of trajectory path strings. Relative paths resolve from the manifest's directory. `choicegraph mine --directory DIRECTORY --output FORKS.jsonl` instead reads direct child files whose names end in `.json`; it does not recurse and ignores other files. Inputs are sorted by source path before parsing, trajectories are grouped by exact `task_id`, and each group must contain exactly two attempts in the pairwise interface.
 
-Batch dataset output is UTF-8 decision-fork JSONL: one compact `choicegraph.decision-fork` version 1 object per line, including its hidden outcomes. Lines are sorted by `fork_id`, with task and divergence index as deterministic tie-breakers. It is not preference JSONL and must not be exposed to evaluated agents.
+Batch dataset output is UTF-8 decision-fork JSONL: one compact `choicegraph.decision-fork` version 1 object per line, including its hidden outcomes. Lines are sorted by `fork_id`. Exact duplicate forks are emitted once even if their candidates arrived in different orders; conflicting definitions with the same required `fork_id` are rejected rather than silently overwriting one another. Dataset output is not preference JSONL and must not be exposed to evaluated agents.
 
 The report defaults to the output path with its extension replaced by `.report.json`; `--report PATH` selects it explicitly. It is pretty JSON with one trailing newline and this schema:
 
