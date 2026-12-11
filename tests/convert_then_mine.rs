@@ -75,36 +75,77 @@ fn convert_output_is_mined_directly_from_a_jsonl_file() {
 }
 
 #[test]
-fn convert_output_is_mined_directly_from_a_directory() {
+fn jsonl_inputs_without_the_jsonl_extension_are_still_parsed_per_line() {
+    let directory = output_dir("extension");
+    let native = convert_fixture(&directory);
+    let renamed = directory.join("native.ndjson");
+    fs::copy(&native, &renamed).expect("copy converted output");
+
+    let forks = directory.join("forks.jsonl");
+    let output = run_cli(&[
+        "mine",
+        "--jsonl",
+        &text(&renamed),
+        "--output",
+        &text(&forks),
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(&forks).expect("forks").lines().count(),
+        1
+    );
+}
+
+#[test]
+fn mine_refuses_to_overwrite_its_jsonl_input() {
+    let directory = output_dir("collision");
+    let native = convert_fixture(&directory);
+    let before = fs::read(&native).expect("read converted output");
+
+    let output = run_cli(&[
+        "mine",
+        "--jsonl",
+        &text(&native),
+        "--output",
+        &text(&native),
+    ]);
+    assert!(!output.status.success());
+    assert_eq!(fs::read(&native).expect("input survives"), before);
+
+    let report = directory.join("report.json");
+    let output = run_cli(&[
+        "mine",
+        "--jsonl",
+        &text(&native),
+        "--output",
+        &text(&directory.join("forks.jsonl")),
+        "--report",
+        &text(&native),
+    ]);
+    assert!(!output.status.success());
+    assert_eq!(fs::read(&native).expect("input survives"), before);
+    assert!(!report.exists());
+}
+
+#[test]
+fn directory_mode_still_ignores_jsonl_files() {
     let directory = output_dir("directory");
     let native = convert_fixture(&directory);
     let input = directory.join("input");
     fs::create_dir_all(&input).expect("create input directory");
     fs::copy(&native, input.join("native.jsonl")).expect("copy converted output");
 
-    let from_directory = directory.join("from-directory.jsonl");
+    let forks = directory.join("forks.jsonl");
     let output = run_cli(&[
         "mine",
         "--directory",
         &text(&input),
         "--output",
-        &text(&from_directory),
+        &text(&forks),
     ]);
-    assert!(output.status.success(), "{output:?}");
-
-    let from_jsonl = directory.join("from-jsonl.jsonl");
-    let output = run_cli(&[
-        "mine",
-        "--jsonl",
-        &text(&native),
-        "--output",
-        &text(&from_jsonl),
-    ]);
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(
-        fs::read(&from_directory).expect("directory forks"),
-        fs::read(&from_jsonl).expect("jsonl forks")
-    );
+    assert!(!output.status.success());
+    let report = fs::read_to_string(directory.join("forks.report.json")).expect("read report");
+    assert!(report.contains("no trajectory JSON or JSONL files were supplied"));
 }
 
 #[test]

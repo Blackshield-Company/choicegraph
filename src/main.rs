@@ -367,7 +367,7 @@ fn run_batch_mine(
             path: directory.clone(),
             source,
         })?;
-        let mut inputs = Vec::new();
+        let mut inputs: Vec<(PathBuf, String, bool)> = Vec::new();
         for entry in entries {
             let entry = entry.map_err(|source| CliError::Read {
                 path: directory.clone(),
@@ -377,10 +377,10 @@ fn run_batch_mine(
             if path.is_file()
                 && path
                     .extension()
-                    .is_some_and(|extension| extension == "json" || extension == "jsonl")
+                    .is_some_and(|extension| extension == "json")
             {
                 let source = entry.file_name().to_string_lossy().into_owned();
-                inputs.push((path, source));
+                inputs.push((path, source, false));
             }
         }
         inputs
@@ -393,27 +393,35 @@ fn run_batch_mine(
         let base = manifest.parent().unwrap_or_else(|| Path::new("."));
         entries
             .into_iter()
-            .map(|source| (base.join(&source), source))
+            .map(|source| (base.join(&source), source, false))
             .collect()
     } else if let Some(jsonl) = jsonl {
         let source = jsonl
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| jsonl.display().to_string());
-        vec![(jsonl, source)]
+        vec![(jsonl, source, true)]
     } else {
         Vec::new()
     };
-    if let Some((path, _)) = inputs
+    if let Some((path, _, _)) = inputs
         .iter()
-        .find(|(path, _)| report_explicit && comparable_path(path) == report_key)
+        .find(|(path, _, _)| report_explicit && comparable_path(path) == report_key)
     {
         return Err(CliError::InvalidPath(format!(
             "--report must not overwrite input '{}'",
             path.display()
         )));
     }
-    inputs.retain(|(path, _)| {
+    if let Some((path, _, _)) = inputs.iter().find(|(path, _, is_jsonl)| {
+        *is_jsonl && (comparable_path(path) == output_key || comparable_path(path) == report_key)
+    }) {
+        return Err(CliError::InvalidPath(format!(
+            "--output and --report must differ from the --jsonl input '{}'",
+            path.display()
+        )));
+    }
+    inputs.retain(|(path, _, _)| {
         let path = comparable_path(path);
         path != output_key && path != report_key
     });
@@ -421,11 +429,8 @@ fn run_batch_mine(
 
     let mut trajectories = Vec::new();
     let mut files = Vec::new();
-    for (path, source) in inputs {
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "jsonl")
-        {
+    for (path, source, is_jsonl) in inputs {
+        if is_jsonl {
             let text = match read_bounded_text(&path, MAX_GENERIC_LOG_BYTES) {
                 Ok(text) => text,
                 Err(error) => {
