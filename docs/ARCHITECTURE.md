@@ -6,8 +6,8 @@ Choicegraph is a deliberately small tracer-bullet core for turning two parallel 
 
 ## Components
 
-- `src/lib.rs` owns the versioned Serde data models, trajectory and decision-fork semantic validation, exact-prefix alignment, fork mining, contrast checks, and preference-pair conversion.
-- `src/main.rs` is a thin Clap CLI with two commands: `mine` and `export`. It handles file I/O and reports errors without hiding library behavior.
+- `src/lib.rs` owns the versioned Serde data models, trajectory and decision-fork semantic validation, exact-prefix alignment, pairwise and grouped batch mining, contrast checks, stable source mapping, deterministic dataset serialization, and preference-pair conversion.
+- `src/main.rs` is a thin Clap CLI with two commands: `mine` and `export`. It handles file, directory, and manifest I/O and writes batch validation reports without hiding library behavior.
 - `fixtures/trajectories/` contains two complete attempts at the same task with a shared prefix, divergent actions, and verified opposite outcomes, plus `whitespace-*.json` trajectories that fail load-time validation.
 - `fixtures/forks/` contains decision-fork CLI inputs: `swapped-candidates.json` is a valid fork with its candidates in non-canonical order, and the others (including the `whitespace-*.json` forks) are structurally valid but semantically broken.
 - `tests/mining.rs` covers library behavior and deterministic serialization.
@@ -88,7 +88,7 @@ Hidden outcome labels remain in decision-fork JSON so exporters can construct pr
 - Exactly two trajectories and one fork per pair.
 - Exact typed-text alignment only; no timestamp stripping, fuzzy matching, semantic alignment, or edit-distance recovery.
 - Only the first mismatch is considered, and it must immediately be two actions.
-- No multi-turn branch search, recovery-fork graph, batch manifest, or dataset deduplication.
+- No multi-turn branch search, recovery-fork graph, or dataset deduplication.
 - No independent outcome verifier, sandbox, agent runtime, model call, or training loop.
 - No ATIF adapter or compatibility claim.
 - No content-addressed fork IDs or collision detection across larger datasets.

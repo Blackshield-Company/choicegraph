@@ -15,6 +15,7 @@ Choicegraph is an experimental, local-only Rust CLI and library for mining **ver
 - Preserves both candidate actions and their hidden outcome labels in the fork file.
 - Exports one simple preference-pair JSONL record with a successful `chosen` action and failed `rejected` action; outcome labels are omitted from this export.
 - Produces deterministic output regardless of trajectory argument order.
+- Batch-mines directory or JSON-manifest inputs grouped by `task_id`, with stable source references and per-file validation reports.
 - Rejects malformed input, missing common prefixes, non-action divergences, unverified outcomes, matching outcomes, and branches that never diverge.
 
 “Verified” is an input guarantee: Choicegraph checks the label and preserves its evidence, but does not independently execute the claimed verification. See [the format documentation](docs/FORMATS.md).
@@ -37,6 +38,17 @@ cargo run -- export target/example-fork.json --output target/example-pair.jsonl
 ```
 
 The two fixtures describe attempts at the same parser task. They share three steps, diverge at zero-based step index `3`, and include verified contrasting outcomes. The fork JSON contains hidden labels for data generation; do not expose that file to an agent being evaluated. The preference JSONL contains only the shared prefix and chosen/rejected actions.
+
+Batch-mine the same attempts through a manifest. Paths in a manifest are relative to the manifest file:
+
+```sh
+cargo run -- mine \
+  --manifest fixtures/manifests/empty-input.json \
+  --output target/example-forks.jsonl \
+  --report target/example-report.json
+```
+
+For a directory, use `mine --directory DIRECTORY --output FORKS.jsonl`. Direct child `.json` files are loaded in sorted file-name order; other files are ignored. Each task must have exactly two attempts in this pairwise release. Batch output is decision-fork JSONL, and the report lists every file, mining errors, and source paths for each fork. Valid forks are still written when other files fail, and the command exits with code 1 after writing the report.
 
 ## Library
 

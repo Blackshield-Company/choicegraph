@@ -15,8 +15,9 @@ Choicegraph is an experimental scaffold. The roadmap prioritizes trustworthy dat
 
 - Define an OpenShield ingestion adapter outside the core miner, with explicit field mappings and loss reporting.
 - Add AgentBench-backed outcome verification so `verified` and `evidence` come from reproducible benchmark results.
-- Add batch manifests, stable source references, content-addressed fork IDs, and deduplication.
-- Specify atomic dataset writes and validation reports for larger collections.
+- [x] Add batch directory/manifest mining, stable source references, and validation reports.
+- Add fork deduplication without replacing the required task/divergence fork IDs.
+- [x] Publish dataset outputs atomically with temporary-file-then-rename writes.
 
 ## Then: richer forks
 

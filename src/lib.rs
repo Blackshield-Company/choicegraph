@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -402,6 +404,41 @@ pub enum FormatError {
     InvalidTrajectory(#[from] TrajectoryValidationError),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourcedTrajectory {
+    pub source: String,
+    pub trajectory: Trajectory,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceReference {
+    pub path: String,
+    pub trajectory_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForkSources {
+    pub fork_id: String,
+    pub sources: Vec<SourceReference>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BatchError {
+    pub task_id: String,
+    pub sources: Vec<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchMining {
+    pub forks: Vec<DecisionFork>,
+    pub sources: Vec<ForkSources>,
+    pub errors: Vec<BatchError>,
+}
+
 #[derive(Debug, Error)]
 pub enum MineError {
     #[error("invalid trajectory: {0}")]
@@ -494,6 +531,113 @@ pub fn mine_pair(left: &Trajectory, right: &Trajectory) -> Result<DecisionFork, 
     fork.canonicalize();
     fork.validate().map_err(MineError::InvalidFork)?;
     Ok(fork)
+}
+
+pub fn mine_batch(trajectories: &[SourcedTrajectory]) -> BatchMining {
+    let mut grouped: BTreeMap<&str, Vec<&SourcedTrajectory>> = BTreeMap::new();
+    for sourced in trajectories {
+        grouped
+            .entry(sourced.trajectory.task_id.as_str())
+            .or_default()
+            .push(sourced);
+    }
+
+    let mut batch = BatchMining {
+        forks: Vec::new(),
+        sources: Vec::new(),
+        errors: Vec::new(),
+    };
+    for (task_id, mut group) in grouped {
+        group.sort_by(|left, right| {
+            (left.trajectory.trajectory_id.as_str(), left.source.as_str()).cmp(&(
+                right.trajectory.trajectory_id.as_str(),
+                right.source.as_str(),
+            ))
+        });
+        let sources = || {
+            let mut sources = group
+                .iter()
+                .map(|sourced| sourced.source.clone())
+                .collect::<Vec<_>>();
+            sources.sort();
+            sources
+        };
+        if group.len() != 2 {
+            batch.errors.push(BatchError {
+                task_id: task_id.to_owned(),
+                sources: sources(),
+                message: format!(
+                    "expected exactly 2 trajectories for task '{task_id}', found {}",
+                    group.len()
+                ),
+            });
+            continue;
+        }
+        match mine_pair(&group[0].trajectory, &group[1].trajectory) {
+            Ok(fork) => {
+                let references = fork
+                    .candidates
+                    .iter()
+                    .map(|candidate| {
+                        let sourced = group
+                            .iter()
+                            .find(|sourced| {
+                                sourced.trajectory.trajectory_id == candidate.trajectory_id
+                            })
+                            .expect("candidate came from this group");
+                        SourceReference {
+                            path: sourced.source.clone(),
+                            trajectory_id: candidate.trajectory_id.clone(),
+                        }
+                    })
+                    .collect();
+                batch.sources.push(ForkSources {
+                    fork_id: fork.fork_id.clone(),
+                    sources: references,
+                });
+                batch.forks.push(fork);
+            }
+            Err(error) => batch.errors.push(BatchError {
+                task_id: task_id.to_owned(),
+                sources: sources(),
+                message: error.to_string(),
+            }),
+        }
+    }
+    batch
+        .forks
+        .sort_by(|left, right| left.fork_id.cmp(&right.fork_id));
+    batch
+        .sources
+        .sort_by(|left, right| left.fork_id.cmp(&right.fork_id));
+    batch.errors.sort_by(|left, right| {
+        (&left.task_id, &left.sources, &left.message).cmp(&(
+            &right.task_id,
+            &right.sources,
+            &right.message,
+        ))
+    });
+    batch
+}
+
+pub fn decision_forks_jsonl(forks: &[DecisionFork]) -> Result<String, serde_json::Error> {
+    let mut forks = forks.to_vec();
+    for fork in &mut forks {
+        fork.canonicalize();
+    }
+    forks.sort_by(|left, right| {
+        (&left.fork_id, &left.task_id, left.divergence_index).cmp(&(
+            &right.fork_id,
+            &right.task_id,
+            right.divergence_index,
+        ))
+    });
+    let mut jsonl = String::new();
+    for fork in forks {
+        jsonl.push_str(&serde_json::to_string(&fork)?);
+        jsonl.push('\n');
+    }
+    Ok(jsonl)
 }
 
 /// Return the number of exactly matching steps at the start of two trajectories.

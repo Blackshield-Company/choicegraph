@@ -7,10 +7,12 @@ use std::{
 };
 
 use choicegraph::{
-    DecisionFork, ExportError, FormatError, MineError, Trajectory, mine_pair, preference_pair,
+    BatchError, DecisionFork, ExportError, ForkSources, FormatError, MineError, SourcedTrajectory,
+    Trajectory, decision_forks_jsonl, mine_batch, mine_pair, preference_pair,
     preference_pair_jsonl,
 };
 use clap::{Parser, Subcommand};
+use serde::Serialize;
 use thiserror::Error;
 
 #[derive(Debug, Parser)]
@@ -27,12 +29,36 @@ struct Cli {
 enum Command {
     /// Mine one decision fork from two attempts at the same task.
     Mine {
-        #[arg(value_name = "LEFT_TRAJECTORY")]
-        left: PathBuf,
-        #[arg(value_name = "RIGHT_TRAJECTORY")]
-        right: PathBuf,
+        #[arg(
+            value_name = "LEFT_TRAJECTORY",
+            required_unless_present_any = ["directory", "manifest"]
+        )]
+        left: Option<PathBuf>,
+        #[arg(
+            value_name = "RIGHT_TRAJECTORY",
+            required_unless_present_any = ["directory", "manifest"]
+        )]
+        right: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "DIRECTORY",
+            conflicts_with_all = ["left", "right", "manifest"]
+        )]
+        directory: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "MANIFEST",
+            conflicts_with_all = ["left", "right", "directory"]
+        )]
+        manifest: Option<PathBuf>,
         #[arg(short, long, value_name = "PATH")]
         output: PathBuf,
+        #[arg(
+            long,
+            value_name = "PATH",
+            conflicts_with_all = ["left", "right"]
+        )]
+        report: Option<PathBuf>,
     },
     /// Export one decision fork as a preference-pair JSONL record.
     Export {
@@ -63,6 +89,14 @@ enum CliError {
     Mine(#[from] MineError),
     #[error(transparent)]
     Export(#[from] ExportError),
+    #[error("could not parse manifest '{path}': {source}")]
+    Manifest {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("batch validation found {count} error(s); see '{report}'")]
+    BatchValidation { count: usize, report: PathBuf },
     #[error("could not serialize JSON output: {0}")]
     Serialize(#[from] serde_json::Error),
 }
@@ -104,12 +138,142 @@ fn write_text_with_temp(path: &Path, contents: String, temp_path: &Path) -> Resu
     })
 }
 
+#[derive(Serialize)]
+struct FileValidation {
+    path: String,
+    valid: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ValidationReport<'a> {
+    format: &'static str,
+    version: u32,
+    files: Vec<FileValidation>,
+    forks: &'a [ForkSources],
+    errors: &'a [BatchError],
+}
+
+fn run_batch_mine(
+    directory: Option<PathBuf>,
+    manifest: Option<PathBuf>,
+    output: PathBuf,
+    report: Option<PathBuf>,
+) -> Result<String, CliError> {
+    let mut inputs = if let Some(directory) = directory {
+        let entries = fs::read_dir(&directory).map_err(|source| CliError::Read {
+            path: directory.clone(),
+            source,
+        })?;
+        let mut inputs = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|source| CliError::Read {
+                path: directory.clone(),
+                source,
+            })?;
+            let path = entry.path();
+            if path.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|extension| extension == "json")
+            {
+                let source = entry.file_name().to_string_lossy().into_owned();
+                inputs.push((path, source));
+            }
+        }
+        inputs
+    } else if let Some(manifest) = manifest {
+        let entries: Vec<String> =
+            serde_json::from_str(&read_text(&manifest)?).map_err(|source| CliError::Manifest {
+                path: manifest.clone(),
+                source,
+            })?;
+        let base = manifest.parent().unwrap_or_else(|| Path::new("."));
+        entries
+            .into_iter()
+            .map(|source| (base.join(&source), source))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    inputs.sort_by(|left, right| left.1.cmp(&right.1));
+
+    let mut trajectories = Vec::new();
+    let mut files = Vec::new();
+    for (path, source) in inputs {
+        let result = fs::read_to_string(&path)
+            .map_err(|error| format!("could not read '{}': {error}", path.display()))
+            .and_then(|json| {
+                Trajectory::from_json(&json).map_err(|error| format!("{}: {error}", path.display()))
+            });
+        match result {
+            Ok(trajectory) => {
+                trajectories.push(SourcedTrajectory {
+                    source: source.clone(),
+                    trajectory,
+                });
+                files.push(FileValidation {
+                    path: source,
+                    valid: true,
+                    error: None,
+                });
+            }
+            Err(error) => files.push(FileValidation {
+                path: source,
+                valid: false,
+                error: Some(error),
+            }),
+        }
+    }
+
+    let mut batch = mine_batch(&trajectories);
+    if files.is_empty() {
+        batch.errors.push(BatchError {
+            task_id: String::new(),
+            sources: Vec::new(),
+            message: "no trajectory JSON files were supplied".to_owned(),
+        });
+    }
+    let file_errors = files.iter().filter(|file| !file.valid).count();
+    let error_count = file_errors + batch.errors.len();
+    let jsonl = decision_forks_jsonl(&batch.forks)?;
+    let report_path = report.unwrap_or_else(|| output.with_extension("report.json"));
+    let report_json = {
+        let validation = ValidationReport {
+            format: "choicegraph.validation-report",
+            version: 1,
+            files,
+            forks: &batch.sources,
+            errors: &batch.errors,
+        };
+        let mut json = serde_json::to_string_pretty(&validation)?;
+        json.push('\n');
+        json
+    };
+    write_text(&output, jsonl)?;
+    write_text(&report_path, report_json)?;
+    if error_count > 0 {
+        return Err(CliError::BatchValidation {
+            count: error_count,
+            report: report_path,
+        });
+    }
+    Ok(format!(
+        "wrote {} decision fork(s) to {} and validation report to {}",
+        batch.forks.len(),
+        output.display(),
+        report_path.display()
+    ))
+}
+
 fn run(cli: Cli) -> Result<String, CliError> {
     match cli.command {
         Command::Mine {
-            left,
-            right,
+            left: Some(left),
+            right: Some(right),
             output,
+            ..
         } => {
             let left = Trajectory::from_json(&read_text(&left)?)?;
             let right = Trajectory::from_json(&read_text(&right)?)?;
@@ -119,6 +283,13 @@ fn run(cli: Cli) -> Result<String, CliError> {
             write_text(&output, json)?;
             Ok(format!("wrote decision fork to {}", output.display()))
         }
+        Command::Mine {
+            directory,
+            manifest,
+            output,
+            report,
+            ..
+        } => run_batch_mine(directory, manifest, output, report),
         Command::Export { input, output } => {
             let fork = DecisionFork::from_json(&read_text(&input)?)?;
             let pair = preference_pair(&fork)?;

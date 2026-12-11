@@ -149,6 +149,24 @@ Each trajectory must already have passed trajectory validation at load (rules T1
 
 Identical branches, a branch that ends before an action divergence, a missing common prefix, or an unverified/non-contrasting pair produces an error instead of a fork.
 
+## Batch manifests, datasets, and validation reports
+
+`choicegraph mine --manifest MANIFEST --output FORKS.jsonl` reads a JSON array of trajectory path strings. Relative paths resolve from the manifest's directory. `choicegraph mine --directory DIRECTORY --output FORKS.jsonl` instead reads direct child files whose names end in `.json`; it does not recurse and ignores other files. Inputs are sorted by source path before parsing, trajectories are grouped by exact `task_id`, and each group must contain exactly two attempts in the pairwise interface.
+
+Batch dataset output is UTF-8 decision-fork JSONL: one compact `choicegraph.decision-fork` version 1 object per line, including its hidden outcomes. Lines are sorted by `fork_id`, with task and divergence index as deterministic tie-breakers. It is not preference JSONL and must not be exposed to evaluated agents.
+
+The report defaults to the output path with its extension replaced by `.report.json`; `--report PATH` selects it explicitly. It is pretty JSON with one trailing newline and this schema:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `format` | string | Exactly `choicegraph.validation-report`. |
+| `version` | integer | Exactly `1`. |
+| `files` | array | Every selected input in source-path order, with `path`, boolean `valid`, and string `error` when parsing or reading failed. |
+| `forks` | array | One entry per emitted fork, containing `fork_id` and candidate-ordered `sources`. Each source has a stable manifest or directory-relative `path` and its `trajectory_id`. |
+| `errors` | array | Task-level mining errors with `task_id`, sorted source `sources`, and a human-readable `message`. |
+
+Read and parse failures do not prevent other files from being mined. The dataset and report are each published atomically even when validation fails; the CLI then exits with code 1. Task-level failures, including non-pair groups and duplicate candidates, are reported without emitting a fork for that task.
+
 ## ATIF status
 
 There is no ATIF adapter in version 1 and no full ATIF compatibility claim. A future adapter should explicitly map ATIF records to this native format and back where lossless, with conformance fixtures documenting any discarded metadata. See [INTEGRATION.md](INTEGRATION.md).

@@ -1,7 +1,8 @@
 use choicegraph::{
-    DECISION_FORK_FORMAT, FORMAT_VERSION, FormatError, MineError, Outcome, OutcomeStatus, Step,
-    StepKind, TRAJECTORY_FORMAT, Trajectory, TrajectoryValidationError, common_prefix, mine_pair,
-    preference_pair, preference_pair_jsonl,
+    DECISION_FORK_FORMAT, FORMAT_VERSION, FormatError, MineError, Outcome, OutcomeStatus,
+    SourcedTrajectory, Step, StepKind, TRAJECTORY_FORMAT, Trajectory, TrajectoryValidationError,
+    common_prefix, decision_forks_jsonl, mine_batch, mine_pair, preference_pair,
+    preference_pair_jsonl,
 };
 
 fn trajectory(id: &str, status: OutcomeStatus, steps: Vec<Step>) -> Trajectory {
@@ -186,6 +187,60 @@ fn rejects_blank_steps_after_divergence_for_in_memory_inputs() {
             ));
         }
     }
+}
+
+#[test]
+fn batch_mining_groups_tasks_and_is_order_independent() {
+    let (success, failure) = contrasting_trajectories();
+    let (mut other_success, mut other_failure) = (success.clone(), failure.clone());
+    other_success.task_id = "task-2".to_owned();
+    other_failure.task_id = "task-2".to_owned();
+    other_success.trajectory_id = "other-success".to_owned();
+    other_failure.trajectory_id = "other-failure".to_owned();
+    let sourced = |source: &str, trajectory: Trajectory| SourcedTrajectory {
+        source: source.to_owned(),
+        trajectory,
+    };
+    let inputs = vec![
+        sourced("other-success.json", other_success),
+        sourced("failure.json", failure),
+        sourced("other-failure.json", other_failure),
+        sourced("success.json", success),
+    ];
+    let mut reversed = inputs.clone();
+    reversed.reverse();
+
+    let forward = mine_batch(&inputs);
+    let backward = mine_batch(&reversed);
+
+    assert_eq!(forward, backward);
+    assert!(forward.errors.is_empty());
+    assert_eq!(forward.forks.len(), 2);
+    assert_eq!(forward.forks[0].fork_id, "task-1@3");
+    assert_eq!(forward.forks[1].fork_id, "task-2@3");
+    assert_eq!(forward.sources[0].sources[0].path, "failure.json");
+    assert_eq!(forward.sources[0].sources[1].path, "success.json");
+    let jsonl = decision_forks_jsonl(&forward.forks).expect("dataset JSONL");
+    assert_eq!(jsonl.lines().count(), 2);
+    assert_eq!(
+        jsonl,
+        decision_forks_jsonl(&backward.forks).expect("reversed dataset JSONL")
+    );
+}
+
+#[test]
+fn batch_mining_reports_non_pair_task_groups() {
+    let (success, _) = contrasting_trajectories();
+    let batch = mine_batch(&[SourcedTrajectory {
+        source: "only.json".to_owned(),
+        trajectory: success,
+    }]);
+
+    assert!(batch.forks.is_empty());
+    assert_eq!(batch.errors.len(), 1);
+    assert_eq!(batch.errors[0].task_id, "task-1");
+    assert_eq!(batch.errors[0].sources, ["only.json"]);
+    assert!(batch.errors[0].message.contains("found 1"));
 }
 
 #[test]
