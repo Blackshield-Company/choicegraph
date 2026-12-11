@@ -75,7 +75,9 @@ Prefix length is determined only by exact step equality. Canonical candidate ord
 
 ## Output publication
 
-Every CLI output is written to a uniquely named temporary file in the destination directory, flushed, and then renamed over the destination. A failed write leaves an existing output untouched; temporary files are removed on best effort after failures.
+Every CLI output is written to a newly created temporary file in the destination directory, flushed and synchronized, then renamed over the destination. On Unix the parent directory is synchronized after the rename. Existing destination permissions are preserved, symlink destinations are rejected, and temporary paths must remain in the destination directory. A failed write before rename leaves an existing output untouched; temporary files are removed on best effort after failures. A parent-directory synchronization error can occur after publication.
+
+Each file has its own publication step. Batch mining publishes the report before the dataset so validation evidence survives dataset failures, but the pair is not a multi-file atomic transaction and concurrent readers can observe different generations.
 
 ## Outcome trust boundary
 

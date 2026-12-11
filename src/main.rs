@@ -159,17 +159,55 @@ fn read_jsonl<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, CliError> {
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 fn write_text(path: &Path, contents: String) -> Result<(), CliError> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let parent = output_parent(path)?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| CliError::InvalidPath(format!("'{}' is not a file path", path.display())))?
+        .to_string_lossy();
     let temp_id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
     let temp_path = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), temp_id));
     write_text_with_temp(path, contents, &temp_path)
 }
 
+fn output_parent(path: &Path) -> Result<&Path, CliError> {
+    if path.file_name().is_none() {
+        return Err(CliError::InvalidPath(format!(
+            "'{}' is not a file path",
+            path.display()
+        )));
+    }
+    Ok(path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new(".")))
+}
+
 fn write_text_with_temp(path: &Path, contents: String, temp_path: &Path) -> Result<(), CliError> {
-    let permissions = fs::metadata(path)
-        .ok()
-        .map(|metadata| metadata.permissions());
+    let parent = output_parent(path)?;
+    let temp_parent = output_parent(temp_path)?;
+    if comparable_path(parent) != comparable_path(temp_parent)
+        || comparable_path(path) == comparable_path(temp_path)
+    {
+        return Err(CliError::InvalidPath(
+            "temporary output must be a distinct file in the destination directory".to_owned(),
+        ));
+    }
+    let permissions = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(CliError::InvalidPath(format!(
+                "refusing to replace symlink output '{}'",
+                path.display()
+            )));
+        }
+        Ok(metadata) => Some(metadata.permissions()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(source) => {
+            return Err(CliError::Write {
+                path: path.to_owned(),
+                source,
+            });
+        }
+    };
     let result = (|| -> io::Result<()> {
         let mut temp = fs::OpenOptions::new()
             .write(true)
@@ -181,7 +219,8 @@ fn write_text_with_temp(path: &Path, contents: String, temp_path: &Path) -> Resu
         temp.write_all(contents.as_bytes())?;
         temp.sync_all()?;
         drop(temp);
-        fs::rename(temp_path, path)
+        fs::rename(temp_path, path)?;
+        sync_directory(parent)
     })();
     if result.is_err() {
         let _ = fs::remove_file(temp_path);
@@ -190,6 +229,16 @@ fn write_text_with_temp(path: &Path, contents: String, temp_path: &Path) -> Resu
         path: path.to_owned(),
         source,
     })
+}
+
+#[cfg(unix)]
+fn sync_directory(path: &Path) -> io::Result<()> {
+    fs::File::open(path)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_directory(_path: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -488,5 +537,48 @@ mod tests {
 
         assert_eq!(values.len(), 2);
         assert_eq!(values[1]["ok"], true);
+    }
+
+    #[test]
+    fn temporary_output_cannot_escape_the_destination_directory() {
+        let directory = test_dir("temp-parent");
+        let output = directory.join("dataset.jsonl");
+        let outside = directory.join("outside");
+        fs::create_dir(&outside).expect("outside directory");
+        let temp = outside.join("dataset.tmp");
+
+        write_text_with_temp(&output, "contents\n".to_owned(), &temp)
+            .expect_err("different temporary parent");
+
+        assert!(!output.exists());
+        assert!(!temp.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_symlinks_are_rejected_without_touching_their_targets() {
+        use std::os::unix::fs::symlink;
+
+        let directory = test_dir("output-symlink");
+        let target = directory.join("target.jsonl");
+        let output = directory.join("dataset.jsonl");
+        let temp = directory.join("dataset.tmp");
+        fs::write(&target, "original\n").expect("symlink target");
+        symlink(&target, &output).expect("output symlink");
+
+        write_text_with_temp(&output, "replacement\n".to_owned(), &temp)
+            .expect_err("symlink output");
+
+        assert_eq!(
+            fs::read_to_string(&target).expect("preserved target"),
+            "original\n"
+        );
+        assert!(
+            fs::symlink_metadata(&output)
+                .expect("output metadata")
+                .file_type()
+                .is_symlink()
+        );
+        assert!(!temp.exists());
     }
 }

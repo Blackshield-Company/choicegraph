@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Synchronize temporary files and parent directories during publication, reject symlink destinations, and constrain temporary files to the destination directory; report and dataset publication remain separate operations.
+
 - Add decision-fork version 2 for N-way forks while retaining version 1 for pairwise forks.
 - Preserve minable batch forks through deterministic pairwise fallback and report skipped attempts.
 - Scope evidence-leakage checks to decoded strings and the preference's own fork.
