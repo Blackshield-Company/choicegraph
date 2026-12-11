@@ -6,11 +6,14 @@ Choicegraph is a deliberately small tracer-bullet core for turning two or more p
 
 ## Components
 
-- `src/lib.rs` owns the versioned Serde data models, trajectory and decision-fork semantic validation, exact-prefix alignment, pairwise/N-way and grouped batch mining, contrast checks, stable source mapping, deterministic dataset serialization, inspection, and preference-pair conversion.
-- `src/main.rs` is a thin Clap CLI with three commands: `mine`, `export`, and `inspect`. It handles file, directory, and manifest I/O and writes validation and inspection reports without hiding library behavior.
+- `src/lib.rs` owns the versioned Serde data models, trajectory and decision-fork semantic validation, exact-prefix alignment, pairwise/N-way and grouped batch mining, contrast checks, stable source mapping, deterministic dataset serialization, inspection, and preference-pair, chat, and CSV conversion.
+- `src/convert.rs` maps the bounded generic JSONL log shape to native trajectories, rejects malformed or duplicate records, sorts successful conversions, and reports every rejected line.
+- `src/main.rs` is a thin Clap CLI with four commands: `mine`, `export`, `convert`, and `inspect`. It handles bounded file, directory, and manifest I/O and writes conversion, validation, and inspection reports without hiding library behavior.
 - `fixtures/trajectories/` contains two complete attempts at the same task with a shared prefix, divergent actions, and verified opposite outcomes, plus `whitespace-*.json` trajectories that fail load-time validation.
 - `fixtures/forks/` contains decision-fork CLI inputs: `swapped-candidates.json` is a valid fork with its candidates in non-canonical order, and the others (including the `whitespace-*.json` forks) are structurally valid but semantically broken.
 - `tests/mining.rs` covers library behavior and deterministic serialization.
+- `tests/exports.rs` pins all export goldens, exercises candidate permutations and dataset order independence, and checks malformed inputs and hidden-label exclusion.
+- `tests/conversion.rs` exercises all small-input permutations, malformed and duplicate records, resource bounds, native round trips, CLI determinism, and report survival.
 - `tests/trajectory_validation.rs` covers load-time trajectory validation: empty and whitespace-only IDs and step content, rule order, and zero-step trajectories.
 - `tests/fork_validation.rs` covers decision-fork semantic validation (at least one rejected case per rule, including whitespace-only values and leading-zero `fork_id` indexes), candidate-order independence, and mining's refusal to emit invalid forks.
 - `tests/cli.rs` executes the real binary against the checked-in fixtures and checks malformed-input, invalid-trajectory and broken-fork handling (exit code 1, no output file) and byte-identical export of swapped candidates.
@@ -75,7 +78,9 @@ Prefix length is determined only by exact step equality. Canonical candidate ord
 
 ## Output publication
 
-Every CLI output is written to a uniquely named temporary file in the destination directory, flushed, and then renamed over the destination. A failed write leaves an existing output untouched; temporary files are removed on best effort after failures.
+Every CLI output is written to a newly created temporary file in the destination directory, flushed and synchronized, then renamed over the destination. On Unix the parent directory is synchronized after the rename. Existing destination permissions are preserved, symlink destinations are rejected, and temporary paths must remain in the destination directory. A failed write before rename leaves an existing output untouched; temporary files are removed on best effort after failures. A parent-directory synchronization error can occur after publication.
+
+Each file has its own publication step. Batch mining publishes the report before the dataset so validation evidence survives dataset failures, but the pair is not a multi-file atomic transaction and concurrent readers can observe different generations.
 
 ## Outcome trust boundary
 

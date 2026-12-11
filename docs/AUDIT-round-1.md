@@ -34,3 +34,18 @@ N-way mining must retain the existing fork ID rule rather than introduce content
 - Preserved permissions across replacement writes, documented rename guarantees, and ensured batch reports survive dataset publication failures.
 - Added a dedicated N-way `preference_pair` error, blank-line JSONL handling, a non-exhaustive `MineError`, and an Unreleased changelog.
 - Deferred: none.
+
+## Review fixes
+
+Round 2 review disposition:
+
+- Fixed #1: JSON parser failures now use fixed syntax, data-shape, EOF, and I/O categories with only the parser column; a sentinel regression proves rejected values do not reach the report.
+- Fixed #2: every record in a conflicting duplicate identity group is rejected, while byte-identical duplicates retain explicit later-line rejection. A permutation regression proves no order-dependent survivor.
+- Fixed #3: export input is bounded to 16 MiB, pairs are serialized and appended individually with borrowed shared prefixes, and total output is capped at 64 MiB before publication. Tests cover prefix borrowing, bounded oversize input without output, and exact cap accounting without partial append.
+- Fixed #4: README and FORMATS identify converted native JSONL as a staging format that `mine` cannot read yet.
+- Fixed #5: single-fork and dataset exports reject input/output path collisions before reading or writing, with input-preservation regressions.
+- Fixed #7: output-safety documentation limits symlink rejection to the final path component and explicitly permits symlinked parents.
+- Fixed #9: oversize conversion errors now say the input exceeds the maximum rather than presenting the bounded-read length as its actual size.
+- Deferred #6: hard-link identity comparison for output collisions remains unimplemented; canonical paths and symlinks are still checked.
+- Deferred #8: chat messages retain the documented direct step-to-role mapping and may not alternate roles; no trainer compatibility is claimed.
+- Deferred #10: additional exact-limit, CRLF, oversized-conversion CLI, and invalid-later-dataset-fork test coverage remains future hardening. Existing tests cover malformed datasets without output and export self-overwrite refusal.

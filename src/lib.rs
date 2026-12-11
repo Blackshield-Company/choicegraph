@@ -1,4 +1,13 @@
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
+
+mod convert;
+
+pub use convert::{
+    Conversion, ConversionError, ConversionIssue, ConversionReport, MAX_GENERIC_LOG_BYTES,
+    MAX_GENERIC_LOG_ID_BYTES, MAX_GENERIC_LOG_LINE_BYTES, MAX_GENERIC_LOG_RECORDS,
+    MAX_GENERIC_LOG_STEPS, MAX_GENERIC_LOG_TEXT_BYTES, convert_generic_jsonl,
+    native_trajectories_jsonl,
+};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -363,10 +372,10 @@ pub struct Candidate {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PreferencePair {
+pub struct PreferencePair<'a> {
     pub task_id: String,
     pub fork_id: String,
-    pub shared_prefix: Vec<Step>,
+    pub shared_prefix: Cow<'a, [Step]>,
     pub chosen: String,
     pub rejected: String,
 }
@@ -381,6 +390,8 @@ pub enum ExportError {
     InvalidFork(#[source] ForkValidationError),
     #[error("preference export would create {count} pairs; maximum is {maximum}")]
     TooManyPairs { count: usize, maximum: usize },
+    #[error("preference pairs would clone more than {maximum} bytes")]
+    PairsTooLarge { maximum: usize },
 }
 
 /// Convert a decision fork into one preference pair.
@@ -388,7 +399,7 @@ pub enum ExportError {
 /// The verified-contrast check runs first and keeps reporting
 /// [`ExportError::RequiresVerifiedContrast`]; any other semantic violation
 /// is reported as [`ExportError::InvalidFork`].
-pub fn preference_pair(fork: &DecisionFork) -> Result<PreferencePair, ExportError> {
+pub fn preference_pair(fork: &DecisionFork) -> Result<PreferencePair<'_>, ExportError> {
     if fork.candidates.len() > 2 {
         return Err(ExportError::RequiresPairwiseFork {
             count: fork.candidates.len(),
@@ -401,7 +412,9 @@ pub fn preference_pair(fork: &DecisionFork) -> Result<PreferencePair, ExportErro
     Ok(pairs.into_iter().next().expect("one preference pair"))
 }
 
-pub fn preference_pairs(fork: &DecisionFork) -> Result<Vec<PreferencePair>, ExportError> {
+pub const MAX_PREFERENCE_PAIR_BYTES: usize = 64 * 1024 * 1024;
+
+pub fn preference_pairs(fork: &DecisionFork) -> Result<Vec<PreferencePair<'_>>, ExportError> {
     if fork.candidates.len() < 2
         || fork
             .candidates
@@ -437,6 +450,29 @@ pub fn preference_pairs(fork: &DecisionFork) -> Result<Vec<PreferencePair>, Expo
             maximum: MAX_PREFERENCE_PAIRS,
         });
     }
+    // Every pair clones the task and fork ids and two actions, so estimate the
+    // cloned bytes before allocating: the export output cap must bound memory.
+    let mut estimated_bytes = 0_usize;
+    for chosen in candidates
+        .iter()
+        .filter(|candidate| candidate.hidden_outcome.status == OutcomeStatus::Success)
+    {
+        for rejected in candidates
+            .iter()
+            .filter(|candidate| candidate.hidden_outcome.status == OutcomeStatus::Failure)
+        {
+            estimated_bytes = estimated_bytes
+                .saturating_add(fork.task_id.len())
+                .saturating_add(fork.fork_id.len())
+                .saturating_add(chosen.action.len())
+                .saturating_add(rejected.action.len());
+        }
+    }
+    if estimated_bytes > MAX_PREFERENCE_PAIR_BYTES {
+        return Err(ExportError::PairsTooLarge {
+            maximum: MAX_PREFERENCE_PAIR_BYTES,
+        });
+    }
     let mut pairs = Vec::with_capacity(pair_count);
     for chosen in candidates
         .iter()
@@ -449,7 +485,7 @@ pub fn preference_pairs(fork: &DecisionFork) -> Result<Vec<PreferencePair>, Expo
             pairs.push(PreferencePair {
                 task_id: fork.task_id.clone(),
                 fork_id: fork.fork_id.clone(),
-                shared_prefix: fork.shared_prefix.clone(),
+                shared_prefix: Cow::Borrowed(&fork.shared_prefix),
                 chosen: chosen.action.clone(),
                 rejected: rejected.action.clone(),
             });
@@ -469,6 +505,83 @@ pub fn preference_pairs_jsonl(pairs: &[PreferencePair]) -> Result<String, serde_
         jsonl.push('\n');
     }
     Ok(jsonl)
+}
+
+#[derive(Serialize)]
+struct ChatMessage<'a> {
+    role: &'static str,
+    content: &'a str,
+}
+
+#[derive(Serialize)]
+struct ChatPreference<'a> {
+    task_id: &'a str,
+    fork_id: &'a str,
+    prompt: Vec<ChatMessage<'a>>,
+    chosen: ChatMessage<'a>,
+    rejected: ChatMessage<'a>,
+}
+
+pub fn preference_chat_jsonl(pairs: &[PreferencePair]) -> Result<String, serde_json::Error> {
+    let mut jsonl = String::new();
+    for pair in pairs {
+        let prompt = pair
+            .shared_prefix
+            .iter()
+            .map(|step| ChatMessage {
+                role: match step.kind {
+                    StepKind::Observation => "user",
+                    StepKind::Action => "assistant",
+                },
+                content: &step.content,
+            })
+            .collect();
+        let chat = ChatPreference {
+            task_id: &pair.task_id,
+            fork_id: &pair.fork_id,
+            prompt,
+            chosen: ChatMessage {
+                role: "assistant",
+                content: &pair.chosen,
+            },
+            rejected: ChatMessage {
+                role: "assistant",
+                content: &pair.rejected,
+            },
+        };
+        jsonl.push_str(&serde_json::to_string(&chat)?);
+        jsonl.push('\n');
+    }
+    Ok(jsonl)
+}
+
+pub fn preference_pairs_csv(pairs: &[PreferencePair]) -> String {
+    let mut csv = "task_id,fork_id,chosen,rejected\n".to_owned();
+    for pair in pairs {
+        for field in [
+            pair.task_id.as_str(),
+            pair.fork_id.as_str(),
+            pair.chosen.as_str(),
+            pair.rejected.as_str(),
+        ] {
+            push_csv_field(&mut csv, field);
+            csv.push(',');
+        }
+        csv.pop();
+        csv.push('\n');
+    }
+    csv
+}
+
+fn push_csv_field(csv: &mut String, field: &str) {
+    csv.push('"');
+    for character in field.chars() {
+        if character == '"' {
+            csv.push('"');
+        }
+        csv.push(character);
+    }
+    csv.push('"');
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

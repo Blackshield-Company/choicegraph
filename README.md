@@ -8,12 +8,12 @@ Choicegraph is an experimental, local-only Rust CLI and library for mining **ver
 
 ## What works
 
-- Reads the versioned `choicegraph.trajectory` JSON format.
+- Reads the versioned `choicegraph.trajectory` JSON format and converts a bounded, generic JSONL log shape into native trajectory JSONL staging output with explicit per-line loss reports. The `mine` command does not read that JSONL staging format yet.
 - Requires at least two attempts at the same task with an exact shared prefix.
 - Requires all outcomes to be verified, with at least one success and one failure.
 - Extracts the first action-to-action divergence into versioned `choicegraph.decision-fork` JSON.
 - Preserves both candidate actions and their hidden outcome labels in the fork file.
-- Exports preference-pair JSONL with successful `chosen` and failed `rejected` actions; N-way forks emit every success/failure combination (up to 256 pairs from at most 64 candidates) and omit outcome labels.
+- Exports preference-pair JSONL, chat/DPO-style JSONL, or flat CSV with successful `chosen` and failed `rejected` actions; N-way forks emit every success/failure combination (up to 256 pairs per fork from at most 64 candidates) and omit outcome labels. Dataset exports are sorted by `fork_id` and deduplicated.
 - Produces deterministic output regardless of trajectory argument order.
 - Batch-mines directory or JSON-manifest inputs grouped by `task_id`, with stable source references and per-file validation reports.
 - Deduplicates identical forks and rejects conflicting definitions that reuse a `fork_id`; dataset replacement uses an atomic rename after flushing a temporary file.
@@ -36,7 +36,14 @@ cargo run -- mine \
 Export the resulting fork as preference-pair JSONL:
 
 ```sh
-cargo run -- export target/example-fork.json --output target/example-pair.jsonl
+cargo run --locked -- export target/example-fork.json --output target/example-pair.jsonl
+```
+
+Export the same fork as chat/DPO-style JSONL and a flat CSV summary:
+
+```sh
+cargo run --locked -- export target/example-fork.json --format chat --output target/example-chat.jsonl
+cargo run --locked -- export target/example-fork.json --format csv --output target/example-summary.csv
 ```
 
 The two fixtures describe attempts at the same parser task. They share three steps, diverge at zero-based step index `3`, and include verified contrasting outcomes. The fork JSON contains hidden labels for data generation; do not expose that file to an agent being evaluated. The preference JSONL contains only the shared prefix and chosen/rejected actions.
@@ -52,6 +59,12 @@ cargo run -- mine \
 
 For a directory, use `mine --directory DIRECTORY --output FORKS.jsonl`. Direct child `.json` files are loaded in sorted file-name order; other files are ignored. Each task must have at least two attempts. Batch output is decision-fork JSONL, and the report lists every file, mining errors, attempts omitted by deterministic pairwise fallback, and source paths for each fork. Valid forks are still written when other files fail, and the command exits with code 1 after writing the report.
 
+Export every fork in the batch dataset in canonical `fork_id` order:
+
+```sh
+cargo run --locked -- export --dataset target/example-forks.jsonl --format chat --output target/example-batch-chat.jsonl
+```
+
 Inspect the batch dataset and the preference export together:
 
 ```sh
@@ -63,16 +76,27 @@ cargo run -- inspect \
 
 Inspection exits with code 1 after writing its report if it finds semantically invalid forks, hidden outcome fields, or hidden evidence in the preference export.
 
+Convert the included generic JSONL log into canonical native trajectory JSONL and a loss report:
+
+```sh
+cargo run --locked -- convert \
+  fixtures/logs/minimal.jsonl \
+  --output target/example-trajectories.jsonl \
+  --report target/example-conversion.json
+```
+
+The converter accepts only the generic shape in [FORMATS.md](docs/FORMATS.md); it does not claim compatibility with external log formats. Invalid records are listed by input line, valid records are still written, and any rejected record makes the command exit with code 1. Native trajectory JSONL is a staging format that `mine` cannot read yet; split records into individual JSON documents before mining. Output includes outcomes and evidence and is not a training export.
+
 ## Library
 
-The crate exposes trajectory and fork models, `common_prefix`, `mine_pair`, `mine_trajectories`, `mine_batch`, preference conversion, inspection, deduplication, and deterministic JSONL serialization. The CLI in `src/main.rs` is a thin wrapper around this library.
+The crate exposes trajectory and fork models, `common_prefix`, `mine_pair`, `mine_trajectories`, `mine_batch`, bounded generic-log conversion, preference conversion, inspection, deduplication, and deterministic JSONL serialization. The CLI in `src/main.rs` is a thin wrapper around this library.
 
 ## Development checks
 
 ```sh
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --all
 ```
 
 Fixtures and integration tests are local and hermetic. No network service, model provider, or training backend is used.

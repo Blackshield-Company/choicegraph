@@ -1,8 +1,8 @@
 # Data formats
 
-Choicegraph currently has two versioned JSON document formats and one simple JSONL export. Format identifiers and integer versions are mandatory. Readers reject unknown fields, malformed enum values, other format identifiers, and unsupported versions. Decision-fork readers accept versions `1` and `2`; other formats currently use version `1`.
+Choicegraph currently has two versioned JSON document formats, two training-export JSONL shapes, and a flat CSV summary. Format identifiers and integer versions are mandatory in native documents. Native readers reject unknown fields, malformed enum values, other format identifiers, and unsupported versions. Decision-fork readers accept versions `1` and `2`; other native formats currently use version `1`.
 
-All JSON is UTF-8. Decision-fork output is deterministic pretty JSON followed by one newline. Preference output is one compact JSON object followed by one newline. CLI replacement writes flush a temporary file in the destination directory and then rename it over the destination. The rename is atomic on the local filesystem and preserves existing destination permissions; this is not a crash-durability guarantee because the parent directory is not synchronized.
+All JSON is UTF-8. Decision-fork output is deterministic pretty JSON followed by one newline. Preference output is one compact JSON object followed by one newline. CLI replacement writes flush and `fsync` a newly created temporary file in the destination directory, rename it over the destination, and then `fsync` the parent directory on Unix. The rename is atomic on the local filesystem and preserves existing destination permissions. Existing symlinks at the final output path component are rejected rather than followed or replaced; symlinked parent directories are followed. Temporary paths cannot name another directory. A failure before rename preserves the old destination; a directory-synchronization failure can be reported after the new destination is visible. These guarantees do not make a batch report and dataset one atomic transaction: the report is published first and deliberately remains available if dataset publication fails. Readers can observe the new report with the old dataset, and a crash between renames can leave that state.
 
 ## `choicegraph.trajectory` version 1
 
@@ -136,6 +136,28 @@ Before export, every candidate must be verified and the fork must contain at lea
 
 The export intentionally has no candidate outcome objects or evidence labels. It is a minimal local data interchange format, not a claim of compatibility with a particular trainer.
 
+## Chat/DPO-style JSONL
+
+`choicegraph export INPUT --format chat --output OUTPUT` converts the same ordered preference pairs to one compact JSON object per line. This is a documented local chat shape, not a compatibility claim for any external trainer or vendor schema.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `task_id` | string | Source task identity. |
+| `fork_id` | string | Source fork identity. |
+| `prompt` | array of messages | Every shared-prefix step in order. An observation becomes `{"role":"user","content":"..."}` and an action becomes `{"role":"assistant","content":"..."}`. |
+| `chosen` | message | `{"role":"assistant","content":"..."}` containing the successful action. |
+| `rejected` | message | `{"role":"assistant","content":"..."}` containing the failed action. |
+
+No other fields are emitted. In particular, candidate trajectory IDs, outcomes, verification flags, statuses, and evidence are absent. See [`empty-input-chat.jsonl`](../fixtures/exports/empty-input-chat.jsonl) for the byte-exact golden example.
+
+## Flat preference CSV
+
+`choicegraph export INPUT --format csv --output OUTPUT` writes the header `task_id,fork_id,chosen,rejected` and one row per preference pair in the same order as both JSONL formats. Every data field is enclosed in double quotes; embedded double quotes are doubled, and commas, CR, LF, and Unicode content remain inside the quoted field. The file ends in a newline. With no pairs, only the header is written. The CSV is a flat summary and does not contain `shared_prefix`, candidate IDs, hidden outcomes, or evidence. See [`empty-input-summary.csv`](../fixtures/exports/empty-input-summary.csv). CSV quoting preserves data but does not neutralize formulas if untrusted values are opened in spreadsheet software.
+
+## Multi-fork export and ordering
+
+`choicegraph export --dataset FORKS.jsonl ...` accepts decision-fork JSONL instead of one fork JSON document. Blank lines are skipped. Forks are semantically validated, candidates are canonicalized, exact duplicate forks are removed, and conflicting forks with the same required `fork_id` are rejected. Forks are processed in ascending `fork_id` byte order regardless of input line order. Within each fork, successful candidates and then failed candidates use canonical candidate order, producing the Cartesian product described above. All three `--format` values (`pairs`, `chat`, and `csv`) use this same pair order. Omitting `--dataset` and `--format` preserves the original single-fork preference-pair JSONL behavior. Single-fork and dataset inputs are each limited to 16 MiB, and total serialized export output is limited to 64 MiB. Export serializes and appends one pair at a time and borrows shared prefixes from the loaded forks instead of copying a prefix into every pair. Input and output must be distinct paths; a collision is rejected before reading or writing.
+
 ## Alignment and acceptance rules
 
 Each trajectory must already have passed trajectory validation at load (rules T1 and T2). For two or more trajectories, Choicegraph then applies these rules in order:
@@ -171,6 +193,33 @@ The report defaults to the output path with its extension replaced by `.report.j
 If mining an entire task group fails, batch mining tries trajectory pairs in deterministic trajectory-ID/source order and uses the first minable pair. Every other attempt is listed in `skipped`; this prevents a third attempt with a duplicate divergence action or an earlier observation divergence from destroying a pair that mined successfully on its own. Direct `mine_trajectories` calls remain all-or-nothing.
 
 Read and parse failures do not prevent other files from being mined. The report is written before dataset serialization and publication, so it remains available if the dataset step fails. Both files use the temporary-file/rename procedure above even when validation fails; the CLI then exits with code 1. Task-level failures, including non-pair groups and duplicate candidates, are reported without emitting a fork for that task.
+
+## Generic JSONL conversion
+
+`choicegraph convert GENERIC.jsonl --output TRAJECTORIES.jsonl --report REPORT.json` converts a deliberately small generic log shape into native `choicegraph.trajectory` version 1 JSONL. This is only a field mapping for the shape below; it does not claim compatibility with any external producer, vendor, or agent-log format.
+
+Each non-blank input line must be exactly this object shape, with no `format` or `version` field and no unknown fields:
+
+```json
+{"task_id":"task-1","trajectory_id":"attempt-1","steps":[{"kind":"observation","content":"Exact text"}],"outcome":{"status":"success","verified":true,"evidence":"Producer-supplied evidence"}}
+```
+
+`task_id` must be non-blank. `trajectory_id` and every step's content must satisfy native trajectory validation, including non-blank content after any potential divergence. `steps` may be empty. `outcome.status` is exactly `success` or `failure`; `verified` and `evidence` are preserved exactly. Conversion does not independently verify outcomes or evidence. A byte-identical duplicate `(task_id, trajectory_id)` is rejected at its later line rather than silently overwriting the first record. If records with the same identity conflict, every record with that identity is rejected and reported at its own line, so input order never selects a survivor.
+
+The converter reads at most 16 MiB plus one byte and then applies these limits:
+
+| Input | Limit | Exceeding the limit |
+| --- | --- | --- |
+| Complete UTF-8 input | 16 MiB | Fatal error; neither output is written. |
+| Non-blank records | 10,000 | Fatal error; neither output is written. |
+| One JSONL record | 2 MiB | That line is rejected and reported. |
+| Steps per record | 4,096 | That line is rejected and reported. |
+| `task_id` or `trajectory_id` | 4,096 bytes | That line is rejected and reported. |
+| Step `content` or outcome `evidence` | 1 MiB | That line is rejected and reported. |
+
+Malformed JSON, invalid UTF-8, missing or unknown fields, invalid enum values, blank required content, duplicates, and per-record limit violations are never silently discarded or repaired. Invalid UTF-8 is fatal. Other record errors produce a `choicegraph.conversion-report` version 1 issue with the one-based input `line` and a deterministic `message`. JSON syntax, data-shape, and EOF errors use fixed category messages containing only the parser column; the report never copies the rejected record's contents. Blank lines do not count as records. The report contains `format`, `version`, total non-blank `records`, successfully `converted`, and the line-ordered `issues` array.
+
+Successfully converted records gain `format: "choicegraph.trajectory"` and `version: 1`. They are sorted by `(task_id, trajectory_id)` and serialized as one compact native JSON object per line, so record permutations produce identical output and an identical empty issue list. Valid records are still emitted when others fail; the CLI then exits with code 1 after writing both files. The report is published first and survives output publication failure, but report and output publication are separate renames rather than one multi-file transaction. Input, output, and report paths must be distinct. If `--report` is omitted, the output extension is replaced with `.conversion-report.json`. The checked-in [`minimal.jsonl`](../fixtures/logs/minimal.jsonl) is a complete two-record input. Native JSONL is a staging format: `mine` currently reads individual trajectory JSON documents, not trajectory JSONL. Split staged records into separate JSON documents before mining. Native output retains outcome labels and evidence and must not be treated as a leakage-safe training export.
 
 ## Dataset inspection reports
 

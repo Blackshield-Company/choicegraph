@@ -1,19 +1,25 @@
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
     sync::atomic::{AtomicU64, Ordering},
 };
 
 use choicegraph::{
-    BatchError, DatasetError, DecisionFork, ExportError, ForkSources, FormatError, MineError,
-    SourcedTrajectory, Trajectory, decision_forks_jsonl, inspect_dataset, mine_batch, mine_pair,
-    preference_pairs, preference_pairs_jsonl,
+    BatchError, ConversionError, DatasetError, DecisionFork, ExportError, ForkSources, FormatError,
+    MAX_GENERIC_LOG_BYTES, MineError, SourcedTrajectory, Trajectory, convert_generic_jsonl,
+    decision_forks_jsonl, dedup_forks, inspect_dataset, mine_batch, mine_pair,
+    native_trajectories_jsonl, preference_chat_jsonl, preference_pair_jsonl, preference_pairs,
+    preference_pairs_csv,
 };
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
+
+const MAX_EXPORT_INPUT_BYTES: usize = MAX_GENERIC_LOG_BYTES;
+const MAX_EXPORT_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
+const PREFERENCE_CSV_HEADER: &str = "task_id,fork_id,chosen,rejected\n";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -23,6 +29,13 @@ use thiserror::Error;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ExportFormat {
+    Pairs,
+    Chat,
+    Csv,
 }
 
 #[derive(Debug, Subcommand)]
@@ -60,12 +73,25 @@ enum Command {
         )]
         report: Option<PathBuf>,
     },
-    /// Export one decision fork as preference-pair JSONL.
+    /// Export one decision fork or a sorted decision-fork dataset.
     Export {
         #[arg(value_name = "DECISION_FORK")]
         input: PathBuf,
+        #[arg(long)]
+        dataset: bool,
+        #[arg(long, value_enum, default_value = "pairs")]
+        format: ExportFormat,
         #[arg(short, long, value_name = "PATH")]
         output: PathBuf,
+    },
+    /// Convert bounded generic JSONL logs into native trajectory JSONL.
+    Convert {
+        #[arg(value_name = "GENERIC_JSONL")]
+        input: PathBuf,
+        #[arg(short, long, value_name = "PATH")]
+        output: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        report: Option<PathBuf>,
     },
     /// Inspect a decision-fork dataset and its preference export.
     Inspect {
@@ -100,6 +126,10 @@ enum CliError {
     Export(#[from] ExportError),
     #[error(transparent)]
     Dataset(#[from] DatasetError),
+    #[error(transparent)]
+    Conversion(#[from] ConversionError),
+    #[error("conversion rejected {count} record(s); see '{report}'")]
+    ConversionValidation { count: usize, report: PathBuf },
     #[error("could not parse manifest '{path}': {source}")]
     Manifest {
         path: PathBuf,
@@ -121,12 +151,44 @@ enum CliError {
     Inspection { count: usize, report: PathBuf },
     #[error("could not serialize JSON output: {0}")]
     Serialize(#[from] serde_json::Error),
+    #[error("'{path}' exceeds {maximum} bytes")]
+    InputTooLarge { path: PathBuf, maximum: usize },
+    #[error("export output exceeds {maximum} bytes")]
+    OutputTooLarge { maximum: usize },
 }
 
 fn read_text(path: &Path) -> Result<String, CliError> {
     fs::read_to_string(path).map_err(|source| CliError::Read {
         path: path.to_owned(),
         source,
+    })
+}
+
+fn read_bounded(path: &Path, maximum: usize) -> Result<Vec<u8>, CliError> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| {
+            file.take(maximum as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map(|_| ())
+        })
+        .map_err(|source| CliError::Read {
+            path: path.to_owned(),
+            source,
+        })?;
+    if bytes.len() > maximum {
+        return Err(CliError::InputTooLarge {
+            path: path.to_owned(),
+            maximum,
+        });
+    }
+    Ok(bytes)
+}
+
+fn read_bounded_text(path: &Path, maximum: usize) -> Result<String, CliError> {
+    String::from_utf8(read_bounded(path, maximum)?).map_err(|error| CliError::Read {
+        path: path.to_owned(),
+        source: io::Error::new(io::ErrorKind::InvalidData, error),
     })
 }
 
@@ -141,8 +203,7 @@ fn comparable_path(path: &Path) -> PathBuf {
     fs::canonicalize(&absolute).unwrap_or(absolute)
 }
 
-fn read_jsonl<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, CliError> {
-    let text = read_text(path)?;
+fn parse_jsonl<T: DeserializeOwned>(path: &Path, text: &str) -> Result<Vec<T>, CliError> {
     text.lines()
         .enumerate()
         .filter(|(_, line)| !line.trim().is_empty())
@@ -156,20 +217,77 @@ fn read_jsonl<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, CliError> {
         .collect()
 }
 
+fn read_jsonl<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, CliError> {
+    parse_jsonl(path, &read_text(path)?)
+}
+
+fn read_bounded_jsonl<T: DeserializeOwned>(
+    path: &Path,
+    maximum: usize,
+) -> Result<Vec<T>, CliError> {
+    parse_jsonl(path, &read_bounded_text(path, maximum)?)
+}
+
+fn append_export(contents: &mut String, rendered: &str, maximum: usize) -> Result<(), CliError> {
+    if contents.len().saturating_add(rendered.len()) > maximum {
+        return Err(CliError::OutputTooLarge { maximum });
+    }
+    contents.push_str(rendered);
+    Ok(())
+}
+
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 fn write_text(path: &Path, contents: String) -> Result<(), CliError> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let parent = output_parent(path)?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| CliError::InvalidPath(format!("'{}' is not a file path", path.display())))?
+        .to_string_lossy();
     let temp_id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
     let temp_path = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), temp_id));
     write_text_with_temp(path, contents, &temp_path)
 }
 
+fn output_parent(path: &Path) -> Result<&Path, CliError> {
+    if path.file_name().is_none() {
+        return Err(CliError::InvalidPath(format!(
+            "'{}' is not a file path",
+            path.display()
+        )));
+    }
+    Ok(path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new(".")))
+}
+
 fn write_text_with_temp(path: &Path, contents: String, temp_path: &Path) -> Result<(), CliError> {
-    let permissions = fs::metadata(path)
-        .ok()
-        .map(|metadata| metadata.permissions());
+    let parent = output_parent(path)?;
+    let temp_parent = output_parent(temp_path)?;
+    if comparable_path(parent) != comparable_path(temp_parent)
+        || comparable_path(path) == comparable_path(temp_path)
+    {
+        return Err(CliError::InvalidPath(
+            "temporary output must be a distinct file in the destination directory".to_owned(),
+        ));
+    }
+    let permissions = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(CliError::InvalidPath(format!(
+                "refusing to replace symlink output '{}'",
+                path.display()
+            )));
+        }
+        Ok(metadata) => Some(metadata.permissions()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(source) => {
+            return Err(CliError::Write {
+                path: path.to_owned(),
+                source,
+            });
+        }
+    };
     let result = (|| -> io::Result<()> {
         let mut temp = fs::OpenOptions::new()
             .write(true)
@@ -181,7 +299,8 @@ fn write_text_with_temp(path: &Path, contents: String, temp_path: &Path) -> Resu
         temp.write_all(contents.as_bytes())?;
         temp.sync_all()?;
         drop(temp);
-        fs::rename(temp_path, path)
+        fs::rename(temp_path, path)?;
+        sync_directory(parent)
     })();
     if result.is_err() {
         let _ = fs::remove_file(temp_path);
@@ -190,6 +309,16 @@ fn write_text_with_temp(path: &Path, contents: String, temp_path: &Path) -> Resu
         path: path.to_owned(),
         source,
     })
+}
+
+#[cfg(unix)]
+fn sync_directory(path: &Path) -> io::Result<()> {
+    fs::File::open(path)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_directory(_path: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -344,6 +473,43 @@ fn run_batch_mine(
     ))
 }
 
+fn run_convert(
+    input: PathBuf,
+    output: PathBuf,
+    report: Option<PathBuf>,
+) -> Result<String, CliError> {
+    let report_path = report.unwrap_or_else(|| output.with_extension("conversion-report.json"));
+    let input_key = comparable_path(&input);
+    let output_key = comparable_path(&output);
+    let report_key = comparable_path(&report_path);
+    if output_key == report_key || input_key == output_key || input_key == report_key {
+        return Err(CliError::InvalidPath(
+            "convert input, output, and report must be distinct paths".to_owned(),
+        ));
+    }
+    let bytes = read_bounded(&input, MAX_GENERIC_LOG_BYTES)?;
+    let conversion = convert_generic_jsonl(&bytes)?;
+    let issue_count = conversion.report.issues.len();
+    let converted = conversion.report.converted;
+    let records = conversion.report.records;
+    let mut report_json = serde_json::to_string_pretty(&conversion.report)?;
+    report_json.push('\n');
+    write_text(&report_path, report_json)?;
+    let jsonl = native_trajectories_jsonl(&conversion.trajectories)?;
+    write_text(&output, jsonl)?;
+    if issue_count > 0 {
+        return Err(CliError::ConversionValidation {
+            count: issue_count,
+            report: report_path,
+        });
+    }
+    Ok(format!(
+        "converted {converted} of {records} record(s) to {} and wrote loss report to {}",
+        output.display(),
+        report_path.display()
+    ))
+}
+
 fn run(cli: Cli) -> Result<String, CliError> {
     match cli.command {
         Command::Mine {
@@ -367,17 +533,59 @@ fn run(cli: Cli) -> Result<String, CliError> {
             report,
             ..
         } => run_batch_mine(directory, manifest, output, report),
-        Command::Export { input, output } => {
-            let fork = DecisionFork::from_json(&read_text(&input)?)?;
-            let pairs = preference_pairs(&fork)?;
-            let pair_count = pairs.len();
-            let jsonl = preference_pairs_jsonl(&pairs)?;
-            write_text(&output, jsonl)?;
+        Command::Export {
+            input,
+            dataset,
+            format,
+            output,
+        } => {
+            if comparable_path(&input) == comparable_path(&output) {
+                return Err(CliError::InvalidPath(
+                    "export input and output must be distinct paths".to_owned(),
+                ));
+            }
+            let forks = if dataset {
+                dedup_forks(&read_bounded_jsonl::<DecisionFork>(
+                    &input,
+                    MAX_EXPORT_INPUT_BYTES,
+                )?)?
+            } else {
+                vec![DecisionFork::from_json(&read_bounded_text(
+                    &input,
+                    MAX_EXPORT_INPUT_BYTES,
+                )?)?]
+            };
+            let mut pair_count = 0;
+            let mut contents = if matches!(format, ExportFormat::Csv) {
+                PREFERENCE_CSV_HEADER.to_owned()
+            } else {
+                String::new()
+            };
+            for fork in &forks {
+                for pair in preference_pairs(fork)? {
+                    let rendered = match format {
+                        ExportFormat::Pairs => preference_pair_jsonl(&pair)?,
+                        ExportFormat::Chat => preference_chat_jsonl(std::slice::from_ref(&pair))?,
+                        ExportFormat::Csv => preference_pairs_csv(std::slice::from_ref(&pair))
+                            .strip_prefix(PREFERENCE_CSV_HEADER)
+                            .expect("CSV serializer emits its header")
+                            .to_owned(),
+                    };
+                    append_export(&mut contents, &rendered, MAX_EXPORT_OUTPUT_BYTES)?;
+                    pair_count += 1;
+                }
+            }
+            write_text(&output, contents)?;
             Ok(format!(
                 "wrote {pair_count} preference pair(s) to {}",
                 output.display()
             ))
         }
+        Command::Convert {
+            input,
+            output,
+            report,
+        } => run_convert(input, output, report),
         Command::Inspect {
             dataset,
             preferences,
@@ -488,5 +696,60 @@ mod tests {
 
         assert_eq!(values.len(), 2);
         assert_eq!(values[1]["ok"], true);
+    }
+
+    #[test]
+    fn temporary_output_cannot_escape_the_destination_directory() {
+        let directory = test_dir("temp-parent");
+        let output = directory.join("dataset.jsonl");
+        let outside = directory.join("outside");
+        fs::create_dir(&outside).expect("outside directory");
+        let temp = outside.join("dataset.tmp");
+
+        write_text_with_temp(&output, "contents\n".to_owned(), &temp)
+            .expect_err("different temporary parent");
+
+        assert!(!output.exists());
+        assert!(!temp.exists());
+    }
+
+    #[test]
+    fn export_append_enforces_the_total_output_cap_without_partial_append() {
+        let mut contents = "1234".to_owned();
+
+        let error = append_export(&mut contents, "56789", 8).expect_err("output cap");
+
+        assert!(matches!(error, CliError::OutputTooLarge { maximum: 8 }));
+        assert_eq!(contents, "1234");
+        append_export(&mut contents, "5678", 8).expect("exact limit");
+        assert_eq!(contents, "12345678");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_symlinks_are_rejected_without_touching_their_targets() {
+        use std::os::unix::fs::symlink;
+
+        let directory = test_dir("output-symlink");
+        let target = directory.join("target.jsonl");
+        let output = directory.join("dataset.jsonl");
+        let temp = directory.join("dataset.tmp");
+        fs::write(&target, "original\n").expect("symlink target");
+        symlink(&target, &output).expect("output symlink");
+
+        write_text_with_temp(&output, "replacement\n".to_owned(), &temp)
+            .expect_err("symlink output");
+
+        assert_eq!(
+            fs::read_to_string(&target).expect("preserved target"),
+            "original\n"
+        );
+        assert!(
+            fs::symlink_metadata(&output)
+                .expect("output metadata")
+                .file_type()
+                .is_symlink()
+        );
+        assert!(!temp.exists());
     }
 }
