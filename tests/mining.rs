@@ -1,7 +1,9 @@
 use choicegraph::{
-    DECISION_FORK_FORMAT, FORMAT_VERSION, FormatError, MineError, Outcome, OutcomeStatus, Step,
-    StepKind, TRAJECTORY_FORMAT, Trajectory, common_prefix, mine_pair, preference_pair,
-    preference_pair_jsonl,
+    DECISION_FORK_FORMAT, DatasetError, ExportError, FORMAT_VERSION, ForkValidationError,
+    FormatError, MineError, Outcome, OutcomeStatus, SourcedTrajectory, Step, StepKind,
+    TRAJECTORY_FORMAT, Trajectory, TrajectoryValidationError, common_prefix, decision_forks_jsonl,
+    dedup_forks, inspect_dataset, mine_batch, mine_pair, mine_trajectories, preference_pair,
+    preference_pair_jsonl, preference_pairs, preference_pairs_jsonl,
 };
 
 fn trajectory(id: &str, status: OutcomeStatus, steps: Vec<Step>) -> Trajectory {
@@ -168,6 +170,289 @@ fn produces_identical_json_regardless_of_input_order() {
 }
 
 #[test]
+fn n_way_mining_is_deterministic_and_exports_every_contrast() {
+    let (success, failure) = contrasting_trajectories();
+    let mut other_failure = failure.clone();
+    other_failure.trajectory_id = "other-failed-attempt".to_owned();
+    other_failure.steps[3].content = "Rewrite the parser without a regression test.".to_owned();
+
+    let forward = mine_trajectories(&[success.clone(), other_failure.clone(), failure.clone()])
+        .expect("three-way decision fork");
+    let reversed = mine_trajectories(&[failure.clone(), success.clone(), other_failure.clone()])
+        .expect("reversed three-way decision fork");
+
+    assert_eq!(forward, reversed);
+    assert_eq!(forward.fork_id, "task-1@3");
+    assert_eq!(forward.version, 2);
+    assert_eq!(forward.candidates.len(), 3);
+    let pairs = preference_pairs(&forward).expect("N-way preference pairs");
+    assert_eq!(pairs.len(), 2);
+    assert_eq!(pairs[0].rejected, "Delete the parser.");
+    assert_eq!(
+        pairs[1].rejected,
+        "Rewrite the parser without a regression test."
+    );
+    assert_eq!(
+        preference_pairs_jsonl(&pairs).expect("N-way JSONL"),
+        preference_pairs_jsonl(&preference_pairs(&reversed).expect("reversed pairs"))
+            .expect("reversed JSONL")
+    );
+    assert!(matches!(
+        preference_pair(&forward),
+        Err(ExportError::RequiresPairwiseFork { count: 3 })
+    ));
+
+    let sourced = |source: &str, trajectory: Trajectory| SourcedTrajectory {
+        source: source.to_owned(),
+        trajectory,
+    };
+    let batch = mine_batch(&[
+        sourced("success.json", success),
+        sourced("other.json", other_failure),
+        sourced("failure.json", failure),
+    ]);
+    assert!(batch.errors.is_empty());
+    assert_eq!(batch.forks.len(), 1);
+    assert_eq!(batch.forks[0].candidates.len(), 3);
+    assert_eq!(batch.sources[0].sources.len(), 3);
+}
+
+#[test]
+fn n_way_mining_rejects_duplicate_candidates_and_small_inputs() {
+    let (success, failure) = contrasting_trajectories();
+    let mut duplicate = failure.clone();
+    duplicate.trajectory_id = success.trajectory_id.clone();
+    duplicate.steps[3].content = "Rewrite the parser.".to_owned();
+
+    assert!(matches!(
+        mine_trajectories(&[success.clone(), failure.clone(), duplicate]),
+        Err(MineError::InvalidFork(
+            ForkValidationError::DuplicateTrajectoryId { ref trajectory_id }
+        )) if trajectory_id == "successful-attempt"
+    ));
+    assert!(matches!(
+        mine_trajectories(&[success]),
+        Err(MineError::NotEnoughTrajectories { count: 1 })
+    ));
+    assert!(matches!(
+        mine_trajectories(&[]),
+        Err(MineError::NotEnoughTrajectories { count: 0 })
+    ));
+}
+
+#[test]
+fn rejects_blank_steps_after_divergence_for_in_memory_inputs() {
+    for invalid_left in [false, true] {
+        let (mut success, mut failure) = contrasting_trajectories();
+        if invalid_left {
+            success.steps.push(step(StepKind::Observation, "\t"));
+        } else {
+            failure.steps.push(step(StepKind::Observation, "\t"));
+        }
+
+        for result in [mine_pair(&success, &failure), mine_pair(&failure, &success)] {
+            assert!(matches!(
+                result,
+                Err(MineError::InvalidTrajectory(
+                    TrajectoryValidationError::EmptyStepContent { index: 4 }
+                ))
+            ));
+        }
+    }
+}
+
+#[test]
+fn batch_mining_groups_tasks_and_is_order_independent() {
+    let (success, failure) = contrasting_trajectories();
+    let (mut other_success, mut other_failure) = (success.clone(), failure.clone());
+    other_success.task_id = "task-2".to_owned();
+    other_failure.task_id = "task-2".to_owned();
+    other_success.trajectory_id = "other-success".to_owned();
+    other_failure.trajectory_id = "other-failure".to_owned();
+    let sourced = |source: &str, trajectory: Trajectory| SourcedTrajectory {
+        source: source.to_owned(),
+        trajectory,
+    };
+    let inputs = vec![
+        sourced("other-success.json", other_success),
+        sourced("failure.json", failure),
+        sourced("other-failure.json", other_failure),
+        sourced("success.json", success),
+    ];
+    let mut reversed = inputs.clone();
+    reversed.reverse();
+
+    let forward = mine_batch(&inputs);
+    let backward = mine_batch(&reversed);
+
+    assert_eq!(forward, backward);
+    assert!(forward.errors.is_empty());
+    assert_eq!(forward.forks.len(), 2);
+    assert_eq!(forward.forks[0].fork_id, "task-1@3");
+    assert_eq!(forward.forks[1].fork_id, "task-2@3");
+    assert_eq!(forward.sources[0].sources[0].path, "failure.json");
+    assert_eq!(forward.sources[0].sources[1].path, "success.json");
+    let jsonl = decision_forks_jsonl(&forward.forks).expect("dataset JSONL");
+    assert_eq!(jsonl.lines().count(), 2);
+    assert_eq!(
+        jsonl,
+        decision_forks_jsonl(&backward.forks).expect("reversed dataset JSONL")
+    );
+}
+
+#[test]
+fn batch_mining_reports_non_pair_task_groups() {
+    let (success, _) = contrasting_trajectories();
+    let batch = mine_batch(&[SourcedTrajectory {
+        source: "only.json".to_owned(),
+        trajectory: success,
+    }]);
+
+    assert!(batch.forks.is_empty());
+    assert_eq!(batch.errors.len(), 1);
+    assert_eq!(batch.errors[0].task_id, "task-1");
+    assert_eq!(batch.errors[0].sources, ["only.json"]);
+    assert!(batch.errors[0].message.contains("found 1"));
+}
+
+#[test]
+fn batch_third_attempt_does_not_destroy_a_minable_pair() {
+    let (success, failure) = contrasting_trajectories();
+    let sourced = |source: &str, trajectory: Trajectory| SourcedTrajectory {
+        source: source.to_owned(),
+        trajectory,
+    };
+    let baseline = mine_batch(&[
+        sourced("success.json", success.clone()),
+        sourced("failure.json", failure.clone()),
+    ]);
+
+    for earlier_observation in [false, true] {
+        let mut third = failure.clone();
+        third.trajectory_id = "zzz-third".to_owned();
+        if earlier_observation {
+            third.steps[2].content = "A different observation.".to_owned();
+        } else {
+            third.steps[3].content = failure.steps[3].content.clone();
+        }
+        let batch = mine_batch(&[
+            sourced("success.json", success.clone()),
+            sourced("failure.json", failure.clone()),
+            sourced("third.json", third),
+        ]);
+
+        assert!(batch.errors.is_empty());
+        assert_eq!(batch.forks, baseline.forks);
+        assert_eq!(batch.skipped.len(), 1);
+        assert_eq!(batch.skipped[0].sources, ["third.json"]);
+        assert!(batch.skipped[0].message.contains("skipped"));
+    }
+}
+
+#[test]
+fn dataset_export_dedups_identical_forks_in_any_candidate_order() {
+    let (success, failure) = contrasting_trajectories();
+    let fork = mine_pair(&success, &failure).expect("decision fork");
+    let mut swapped = fork.clone();
+    swapped.candidates.reverse();
+
+    let unique = dedup_forks(&[fork.clone(), swapped]).expect("deduplicated forks");
+
+    assert_eq!(unique, vec![fork.clone()]);
+    assert_eq!(
+        decision_forks_jsonl(&[fork.clone(), fork])
+            .expect("dataset JSONL")
+            .lines()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn dataset_export_rejects_conflicting_forks_with_the_same_id() {
+    let (success, failure) = contrasting_trajectories();
+    let fork = mine_pair(&success, &failure).expect("decision fork");
+    let mut conflicting = fork.clone();
+    conflicting.candidates[0].action = "A different failed action.".to_owned();
+
+    let error = dedup_forks(&[fork, conflicting]).expect_err("conflicting fork ID");
+
+    assert!(matches!(
+        error,
+        DatasetError::ConflictingFork { ref fork_id } if fork_id == "task-1@3"
+    ));
+}
+
+#[test]
+fn inspection_summarizes_quality_and_detects_hidden_labels() {
+    let (success, failure) = contrasting_trajectories();
+    let fork = mine_pair(&success, &failure).expect("decision fork");
+    let valid_preference = serde_json::to_value(preference_pair(&fork).expect("preference pair"))
+        .expect("preference JSON");
+    let mut unverified = fork.clone();
+    unverified.candidates[0].hidden_outcome.verified = false;
+    let mut leaked = valid_preference.clone();
+    leaked["hidden_outcome"] =
+        serde_json::to_value(&fork.candidates[0].hidden_outcome).expect("hidden outcome JSON");
+    leaked["chosen"] =
+        serde_json::Value::String(fork.candidates[0].hidden_outcome.evidence.clone());
+
+    let report = inspect_dataset(&[fork, unverified], &[valid_preference, leaked]);
+
+    assert_eq!(report.forks, 2);
+    assert_eq!(report.valid_forks, 1);
+    assert_eq!(report.invalid_forks, 1);
+    assert_eq!(report.tasks[0].task_id, "task-1");
+    assert_eq!(report.tasks[0].forks, 2);
+    assert_eq!(report.divergence_depths[0].divergence_index, 3);
+    assert_eq!(report.divergence_depths[0].forks, 2);
+    assert_eq!(report.verified_candidates, 3);
+    assert_eq!(report.unverified_candidates, 1);
+    assert_eq!(report.preference_pairs, 2);
+    assert!(
+        report
+            .label_leakage
+            .iter()
+            .any(|issue| issue.contains("hidden label field"))
+    );
+    assert!(
+        report
+            .label_leakage
+            .iter()
+            .any(|issue| issue.contains("hidden evidence"))
+    );
+}
+
+#[test]
+fn leakage_checks_decoded_strings_only_against_their_own_fork() {
+    let (success, failure) = contrasting_trajectories();
+    let mut fork = mine_pair(&success, &failure).expect("decision fork");
+    let mut other = fork.clone();
+    other.task_id = "task-2".to_owned();
+    other.fork_id = "task-2@3".to_owned();
+    for candidate in &mut fork.candidates {
+        candidate.hidden_outcome.evidence = "private \"quoted\"\nresult".to_owned();
+    }
+    for candidate in &mut other.candidates {
+        candidate.hidden_outcome.evidence = "pass".to_owned();
+    }
+    let mut preference =
+        serde_json::to_value(preference_pair(&fork).expect("preference")).expect("preference JSON");
+    preference["chosen"] = serde_json::json!(fork.candidates[0].hidden_outcome.evidence);
+
+    let leaked = inspect_dataset(&[fork.clone(), other.clone()], &[preference.clone()]);
+    assert_eq!(leaked.label_leakage.len(), 1);
+    assert!(leaked.label_leakage[0].contains("task-1@3"));
+
+    for candidate in &mut fork.candidates {
+        candidate.hidden_outcome.evidence = "own private evidence".to_owned();
+    }
+    preference["chosen"] = serde_json::json!("pass");
+    let clean = inspect_dataset(&[fork, other], &[preference]);
+    assert!(clean.label_leakage.is_empty());
+}
+
+#[test]
 fn trajectory_json_rejects_malformed_and_unsupported_documents() {
     let error = Trajectory::from_json("{ not valid JSON").expect_err("malformed JSON");
     assert!(matches!(error, FormatError::MalformedTrajectory(_)));
@@ -198,7 +483,11 @@ fn trajectory_json_rejects_malformed_and_unsupported_documents() {
 #[test]
 fn exports_chosen_and_rejected_actions_without_outcome_labels() {
     let (success, failure) = contrasting_trajectories();
-    let fork = mine_pair(&success, &failure).expect("decision fork");
+    let mut fork = mine_pair(&success, &failure).expect("decision fork");
+    for candidate in &mut fork.candidates {
+        candidate.hidden_outcome.evidence =
+            format!("private-label-for-{}", candidate.trajectory_id);
+    }
 
     let pair = preference_pair(&fork).expect("preference pair");
     assert_eq!(pair.task_id, "task-1");
@@ -213,7 +502,39 @@ fn exports_chosen_and_rejected_actions_without_outcome_labels() {
     let value: serde_json::Value = serde_json::from_str(&jsonl).expect("JSONL object");
     assert_eq!(value["chosen"], "Add an empty-input guard.");
     assert_eq!(value["rejected"], "Delete the parser.");
-    assert!(value.get("candidates").is_none());
-    assert!(value.get("hidden_outcome").is_none());
-    assert!(value.get("outcome").is_none());
+    let mut keys = value
+        .as_object()
+        .expect("preference object")
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["chosen", "fork_id", "rejected", "shared_prefix", "task_id"]
+    );
+    for step in value["shared_prefix"].as_array().expect("prefix steps") {
+        let mut step_keys = step
+            .as_object()
+            .expect("prefix step")
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        step_keys.sort_unstable();
+        assert_eq!(step_keys, ["content", "kind"]);
+    }
+    for candidate in &fork.candidates {
+        assert!(!jsonl.contains(&candidate.trajectory_id));
+        assert!(!jsonl.contains(&candidate.hidden_outcome.evidence));
+    }
+    for hidden_field in [
+        "candidates",
+        "hidden_outcome",
+        "outcome",
+        "evidence",
+        "verified",
+        "status",
+    ] {
+        assert!(!jsonl.contains(hidden_field), "leaked {hidden_field}");
+    }
 }

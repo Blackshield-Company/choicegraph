@@ -2,12 +2,12 @@
 
 ## Scope
 
-Choicegraph is a deliberately small tracer-bullet core for turning two parallel attempts into one verified decision fork. It runs locally, performs no model calls, and has no training or external benchmark runtime.
+Choicegraph is a deliberately small tracer-bullet core for turning two or more parallel attempts into one verified decision fork. It runs locally, performs no model calls, and has no training or external benchmark runtime.
 
 ## Components
 
-- `src/lib.rs` owns the versioned Serde data models, trajectory and decision-fork semantic validation, exact-prefix alignment, fork mining, contrast checks, and preference-pair conversion.
-- `src/main.rs` is a thin Clap CLI with two commands: `mine` and `export`. It handles file I/O and reports errors without hiding library behavior.
+- `src/lib.rs` owns the versioned Serde data models, trajectory and decision-fork semantic validation, exact-prefix alignment, pairwise/N-way and grouped batch mining, contrast checks, stable source mapping, deterministic dataset serialization, inspection, and preference-pair conversion.
+- `src/main.rs` is a thin Clap CLI with three commands: `mine`, `export`, and `inspect`. It handles file, directory, and manifest I/O and writes validation and inspection reports without hiding library behavior.
 - `fixtures/trajectories/` contains two complete attempts at the same task with a shared prefix, divergent actions, and verified opposite outcomes, plus `whitespace-*.json` trajectories that fail load-time validation.
 - `fixtures/forks/` contains decision-fork CLI inputs: `swapped-candidates.json` is a valid fork with its candidates in non-canonical order, and the others (including the `whitespace-*.json` forks) are structurally valid but semantically broken.
 - `tests/mining.rs` covers library behavior and deterministic serialization.
@@ -42,7 +42,7 @@ right trajectory JSON ┘
        verified success/failure selection
               │
               ▼
-       one preference-pair JSONL record
+       preference-pair JSONL record(s)
 ```
 
 No later steps influence alignment. This avoids skipping an earlier observation mismatch to manufacture a more attractive action fork.
@@ -53,39 +53,42 @@ No later steps influence alignment. This avoids skipping an earlier observation 
 
 A zero-step trajectory loads; it is a valid record that simply cannot be mined (`trajectories do not have a common prefix`). Nothing in the format required steps before, so this keeps existing behavior.
 
-Mining does not re-run trajectory validation. Library callers can build `Trajectory` values in memory without `from_json`, so `mine_pair` keeps its own fork validation as the backstop for blank IDs, prefix content and actions.
+`mine_pair` and `mine_trajectories` also run trajectory validation for every input. Library callers can build `Trajectory` values in memory without `from_json`, so this keeps programmatic mining consistent with the CLI, including for blank steps after the divergence. Final fork validation remains a backstop for rules spanning trajectories, such as duplicate trajectory IDs.
 
 ## Fork validation
 
 Decision-fork files may be hand-edited or produced outside `choicegraph mine`, so the loader does not trust them. `DecisionFork::validate` checks the version 1 semantic rules listed in [FORMATS.md](FORMATS.md#semantic-validation) in a fixed order and returns the first violation as a `ForkValidationError`. It runs in three places:
 
 - `DecisionFork::from_json`, after the format and version checks, as `FormatError::InvalidDecisionFork`.
-- `preference_pair`, after the existing verified-contrast check, as `ExportError::InvalidFork`. Forks that fail the contrast check still get `ExportError::RequiresVerifiedContrast`, and valid forks export exactly as before.
-- `mine_pair`, on the fork it is about to return, as `MineError::InvalidFork`, so mining cannot write a fork that loading would reject.
+- `preference_pair` and `preference_pairs`, after the verified-contrast check, as `ExportError::InvalidFork`. Forks that fail the contrast check get `ExportError::RequiresVerifiedContrast`.
+- Pairwise, N-way, and batch mining, on each fork about to be returned, as `MineError::InvalidFork`, so mining cannot write a fork that loading would reject.
 
-Identity rules (non-empty `task_id` and `fork_id`, non-blank candidate `trajectory_id`, two distinct candidates) come first, then structure (`divergence_index` equals the non-empty shared-prefix length), then the `fork_id` form, then content (non-blank prefix steps and actions, distinct actions), then outcomes. The `fork_id` index must be canonical decimal (no sign, no leading zeros), so each fork has exactly one valid ID. `fork_id` is checked after the structural rules so it is compared against a `divergence_index` that already agrees with the prefix. `DecisionFork::expected_fork_id` is the single definition of the ID: mining writes it and validation compares against it.
+Identity rules (non-empty `task_id` and `fork_id`, non-blank candidate `trajectory_id`, at least two candidates with distinct IDs) come first, then structure (`divergence_index` equals the non-empty shared-prefix length), then the `fork_id` form, then content (non-blank prefix steps and actions, distinct actions), then outcomes. The `fork_id` index must be canonical decimal (no sign, no leading zeros), so each fork has exactly one valid ID. `fork_id` is checked after the structural rules so it is compared against a `divergence_index` that already agrees with the prefix. `DecisionFork::expected_fork_id` is the single definition of the ID: mining writes it and validation compares against it.
 
-Validation does not require candidates to be in canonical order. Per-candidate rules visit candidates in canonical order internally, so a broken file reports the same error whichever way its candidates are stored.
+Validation does not require candidates to be in canonical order. Per-candidate rules visit candidates in canonical order internally, so a broken file reports the same error regardless of candidate order.
 
 ## Determinism
 
-Prefix length is determined only by exact step equality. Canonical candidate order is ascending trajectory ID with outcome status as a tie-breaker (`DecisionFork::canonicalize`), and struct-based Serde serialization provides stable field order. `mine_pair` and `DecisionFork::from_json` both return canonically ordered candidates, so reversing the mining arguments or swapping candidates in a fork file produces identical fork bytes, including the final newline. Preference export chooses by outcome status rather than position, so swapped candidates also export to identical JSONL bytes.
+Prefix length is determined only by exact step equality. Canonical candidate order is ascending trajectory ID with outcome status as a tie-breaker (`DecisionFork::canonicalize`), and struct-based Serde serialization provides stable field order. Mining and `DecisionFork::from_json` return canonically ordered candidates, so permuting trajectories or swapping candidates in a fork file produces identical fork bytes, including the final newline. Preference export chooses by outcome status rather than position, so swapped candidates also export to identical JSONL bytes.
 
-`fork_id` is required to be `<task_id>@<divergence_index>`. It is deterministic but not a globally unique content hash; datasets that combine multiple pairs for one task need stronger identities before ingestion.
+`fork_id` is required to be `<task_id>@<divergence_index>`. It is deterministic but not a content hash. Dataset serialization canonicalizes and validates forks, removes exact duplicates under the same ID, and rejects conflicting content under one ID instead of choosing a winner.
+
+## Output publication
+
+Every CLI output is written to a uniquely named temporary file in the destination directory, flushed, and then renamed over the destination. A failed write leaves an existing output untouched; temporary files are removed on best effort after failures.
 
 ## Outcome trust boundary
 
-Outcome verification happens upstream. Choicegraph requires `verified: true`, checks for one success and one failure, and preserves evidence, but it cannot prove that tests ran or that evidence is accurate. AgentBench is a possible future verifier, not a current dependency.
+Outcome verification happens upstream. Choicegraph requires every outcome to be verified, checks for at least one success and one failure, and preserves evidence, but it cannot prove that tests ran or that evidence is accurate. AgentBench is a possible future verifier, not a current dependency.
 
 Hidden outcome labels remain in decision-fork JSON so exporters can construct preferences. They are omitted from preference JSONL. This separation is a data-flow convention, not a security control.
 
 ## Current limitations
 
-- Exactly two trajectories and one fork per pair.
+- One fork per task, at the first divergence shared by all attempts.
 - Exact typed-text alignment only; no timestamp stripping, fuzzy matching, semantic alignment, or edit-distance recovery.
-- Only the first mismatch is considered, and it must immediately be two actions.
-- No multi-turn branch search, recovery-fork graph, batch manifest, or dataset deduplication.
+- Only the first mismatch is considered, and every diverging step must immediately be an action.
+- No multi-turn branch search or recovery-fork graph.
 - No independent outcome verifier, sandbox, agent runtime, model call, or training loop.
 - No ATIF adapter or compatibility claim.
-- No content-addressed fork IDs or collision detection across larger datasets.
-- Output writes are direct file writes, not an atomic dataset publication pipeline.
+- No content-addressed fork IDs; conflicting definitions of the required ID are rejected.

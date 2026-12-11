@@ -5,7 +5,7 @@ Choicegraph is an experimental scaffold. The roadmap prioritizes trustworthy dat
 ## Current tracer bullet
 
 - [x] Versioned native trajectory and decision-fork JSON.
-- [x] Deterministic pairwise exact-prefix alignment.
+- [x] Deterministic pairwise and N-way exact-prefix alignment.
 - [x] First action/action divergence extraction.
 - [x] Verified contrasting-outcome requirements and hidden-label preservation.
 - [x] Simple preference-pair JSONL export.
@@ -15,12 +15,14 @@ Choicegraph is an experimental scaffold. The roadmap prioritizes trustworthy dat
 
 - Define an OpenShield ingestion adapter outside the core miner, with explicit field mappings and loss reporting.
 - Add AgentBench-backed outcome verification so `verified` and `evidence` come from reproducible benchmark results.
-- Add batch manifests, stable source references, content-addressed fork IDs, and deduplication.
-- Specify atomic dataset writes and validation reports for larger collections.
+- [x] Add batch directory/manifest mining, stable source references, and validation reports.
+- [x] Add fork deduplication without replacing the required task/divergence fork IDs.
+- [x] Publish dataset outputs atomically with temporary-file-then-rename writes.
+- [x] Add dataset inspection, quality summaries, and label-leakage checks.
 
 ## Then: richer forks
 
-- Support N-way attempts and more than two contrasting candidates.
+- [x] Support N-way attempts and more than two contrasting candidates.
 - Add configurable normalization before alignment without weakening provenance.
 - Mine multiple decision points and recovery forks from long trajectories.
 - Use Stressforge scenarios to test recovery choices, not just initial success/failure choices.
@@ -29,7 +31,6 @@ Choicegraph is an experimental scaffold. The roadmap prioritizes trustworthy dat
 ## Later: interoperability and evaluation
 
 - Build a versioned ATIF adapter with conformance fixtures and an explicit compatibility statement limited to what passes.
-- Add dataset inspection, quality summaries, and label-leakage checks.
 - Evaluate exported preferences with external tooling; keep model calls and training outside the deterministic mining core.
 - Version format migrations and preserve backward-compatible readers where practical.
 

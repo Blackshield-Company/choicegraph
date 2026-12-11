@@ -1,14 +1,18 @@
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use choicegraph::{
-    DecisionFork, ExportError, FormatError, MineError, Trajectory, mine_pair, preference_pair,
-    preference_pair_jsonl,
+    BatchError, DatasetError, DecisionFork, ExportError, ForkSources, FormatError, MineError,
+    SourcedTrajectory, Trajectory, decision_forks_jsonl, inspect_dataset, mine_batch, mine_pair,
+    preference_pairs, preference_pairs_jsonl,
 };
 use clap::{Parser, Subcommand};
+use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
 #[derive(Debug, Parser)]
@@ -23,19 +27,52 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Mine one decision fork from two attempts at the same task.
+    /// Mine decision forks from parallel attempts at the same task.
     Mine {
-        #[arg(value_name = "LEFT_TRAJECTORY")]
-        left: PathBuf,
-        #[arg(value_name = "RIGHT_TRAJECTORY")]
-        right: PathBuf,
+        #[arg(
+            value_name = "LEFT_TRAJECTORY",
+            required_unless_present_any = ["directory", "manifest"]
+        )]
+        left: Option<PathBuf>,
+        #[arg(
+            value_name = "RIGHT_TRAJECTORY",
+            required_unless_present_any = ["directory", "manifest"]
+        )]
+        right: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "DIRECTORY",
+            conflicts_with_all = ["left", "right", "manifest"]
+        )]
+        directory: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "MANIFEST",
+            conflicts_with_all = ["left", "right", "directory"]
+        )]
+        manifest: Option<PathBuf>,
         #[arg(short, long, value_name = "PATH")]
         output: PathBuf,
+        #[arg(
+            long,
+            value_name = "PATH",
+            conflicts_with_all = ["left", "right"]
+        )]
+        report: Option<PathBuf>,
     },
-    /// Export one decision fork as a preference-pair JSONL record.
+    /// Export one decision fork as preference-pair JSONL.
     Export {
         #[arg(value_name = "DECISION_FORK")]
         input: PathBuf,
+        #[arg(short, long, value_name = "PATH")]
+        output: PathBuf,
+    },
+    /// Inspect a decision-fork dataset and its preference export.
+    Inspect {
+        #[arg(value_name = "DECISION_FORKS_JSONL")]
+        dataset: PathBuf,
+        #[arg(value_name = "PREFERENCES_JSONL")]
+        preferences: PathBuf,
         #[arg(short, long, value_name = "PATH")]
         output: PathBuf,
     },
@@ -61,6 +98,27 @@ enum CliError {
     Mine(#[from] MineError),
     #[error(transparent)]
     Export(#[from] ExportError),
+    #[error(transparent)]
+    Dataset(#[from] DatasetError),
+    #[error("could not parse manifest '{path}': {source}")]
+    Manifest {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("batch validation found {count} error(s); see '{report}'")]
+    BatchValidation { count: usize, report: PathBuf },
+    #[error("{0}")]
+    InvalidPath(String),
+    #[error("could not parse '{path}' at JSONL line {line}: {source}")]
+    Jsonl {
+        path: PathBuf,
+        line: usize,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("inspection found {count} quality issue(s); see '{report}'")]
+    Inspection { count: usize, report: PathBuf },
     #[error("could not serialize JSON output: {0}")]
     Serialize(#[from] serde_json::Error),
 }
@@ -72,19 +130,227 @@ fn read_text(path: &Path) -> Result<String, CliError> {
     })
 }
 
+fn comparable_path(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(path)
+    };
+    fs::canonicalize(&absolute).unwrap_or(absolute)
+}
+
+fn read_jsonl<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, CliError> {
+    let text = read_text(path)?;
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(index, line)| {
+            serde_json::from_str(line).map_err(|source| CliError::Jsonl {
+                path: path.to_owned(),
+                line: index + 1,
+                source,
+            })
+        })
+        .collect()
+}
+
+static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
 fn write_text(path: &Path, contents: String) -> Result<(), CliError> {
-    fs::write(path, contents).map_err(|source| CliError::Write {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temp_id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+    let temp_path = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), temp_id));
+    write_text_with_temp(path, contents, &temp_path)
+}
+
+fn write_text_with_temp(path: &Path, contents: String, temp_path: &Path) -> Result<(), CliError> {
+    let permissions = fs::metadata(path)
+        .ok()
+        .map(|metadata| metadata.permissions());
+    let result = (|| -> io::Result<()> {
+        let mut temp = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(temp_path)?;
+        if let Some(permissions) = permissions {
+            fs::set_permissions(temp_path, permissions)?;
+        }
+        temp.write_all(contents.as_bytes())?;
+        temp.sync_all()?;
+        drop(temp);
+        fs::rename(temp_path, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp_path);
+    }
+    result.map_err(|source| CliError::Write {
         path: path.to_owned(),
         source,
     })
 }
 
+#[derive(Serialize)]
+struct FileValidation {
+    path: String,
+    valid: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ValidationReport<'a> {
+    format: &'static str,
+    version: u32,
+    files: Vec<FileValidation>,
+    forks: &'a [ForkSources],
+    errors: &'a [BatchError],
+    skipped: &'a [BatchError],
+}
+
+fn run_batch_mine(
+    directory: Option<PathBuf>,
+    manifest: Option<PathBuf>,
+    output: PathBuf,
+    report: Option<PathBuf>,
+) -> Result<String, CliError> {
+    let report_explicit = report.is_some();
+    let report_path = report.unwrap_or_else(|| output.with_extension("report.json"));
+    let output_key = comparable_path(&output);
+    let report_key = comparable_path(&report_path);
+    if output_key == report_key {
+        return Err(CliError::InvalidPath(
+            "--report must differ from --output".to_owned(),
+        ));
+    }
+    let mut inputs = if let Some(directory) = directory {
+        let entries = fs::read_dir(&directory).map_err(|source| CliError::Read {
+            path: directory.clone(),
+            source,
+        })?;
+        let mut inputs = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|source| CliError::Read {
+                path: directory.clone(),
+                source,
+            })?;
+            let path = entry.path();
+            if path.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|extension| extension == "json")
+            {
+                let source = entry.file_name().to_string_lossy().into_owned();
+                inputs.push((path, source));
+            }
+        }
+        inputs
+    } else if let Some(manifest) = manifest {
+        let entries: Vec<String> =
+            serde_json::from_str(&read_text(&manifest)?).map_err(|source| CliError::Manifest {
+                path: manifest.clone(),
+                source,
+            })?;
+        let base = manifest.parent().unwrap_or_else(|| Path::new("."));
+        entries
+            .into_iter()
+            .map(|source| (base.join(&source), source))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if let Some((path, _)) = inputs
+        .iter()
+        .find(|(path, _)| report_explicit && comparable_path(path) == report_key)
+    {
+        return Err(CliError::InvalidPath(format!(
+            "--report must not overwrite input '{}'",
+            path.display()
+        )));
+    }
+    inputs.retain(|(path, _)| {
+        let path = comparable_path(path);
+        path != output_key && path != report_key
+    });
+    inputs.sort_by(|left, right| left.1.cmp(&right.1));
+
+    let mut trajectories = Vec::new();
+    let mut files = Vec::new();
+    for (path, source) in inputs {
+        let result = fs::read_to_string(&path)
+            .map_err(|error| format!("could not read '{}': {error}", path.display()))
+            .and_then(|json| {
+                Trajectory::from_json(&json).map_err(|error| format!("{}: {error}", path.display()))
+            });
+        match result {
+            Ok(trajectory) => {
+                trajectories.push(SourcedTrajectory {
+                    source: source.clone(),
+                    trajectory,
+                });
+                files.push(FileValidation {
+                    path: source,
+                    valid: true,
+                    error: None,
+                });
+            }
+            Err(error) => files.push(FileValidation {
+                path: source,
+                valid: false,
+                error: Some(error),
+            }),
+        }
+    }
+
+    let mut batch = mine_batch(&trajectories);
+    if files.is_empty() {
+        batch.errors.push(BatchError {
+            task_id: String::new(),
+            sources: Vec::new(),
+            message: "no trajectory JSON files were supplied".to_owned(),
+        });
+    }
+    let file_errors = files.iter().filter(|file| !file.valid).count();
+    let error_count = file_errors + batch.errors.len();
+    let report_json = {
+        let validation = ValidationReport {
+            format: "choicegraph.validation-report",
+            version: 1,
+            files,
+            forks: &batch.sources,
+            errors: &batch.errors,
+            skipped: &batch.skipped,
+        };
+        let mut json = serde_json::to_string_pretty(&validation)?;
+        json.push('\n');
+        json
+    };
+    write_text(&report_path, report_json)?;
+    let jsonl = decision_forks_jsonl(&batch.forks)?;
+    write_text(&output, jsonl)?;
+    if error_count > 0 {
+        return Err(CliError::BatchValidation {
+            count: error_count,
+            report: report_path,
+        });
+    }
+    Ok(format!(
+        "wrote {} decision fork(s) to {} and validation report to {}",
+        batch.forks.len(),
+        output.display(),
+        report_path.display()
+    ))
+}
+
 fn run(cli: Cli) -> Result<String, CliError> {
     match cli.command {
         Command::Mine {
-            left,
-            right,
+            left: Some(left),
+            right: Some(right),
             output,
+            ..
         } => {
             let left = Trajectory::from_json(&read_text(&left)?)?;
             let right = Trajectory::from_json(&read_text(&right)?)?;
@@ -94,12 +360,43 @@ fn run(cli: Cli) -> Result<String, CliError> {
             write_text(&output, json)?;
             Ok(format!("wrote decision fork to {}", output.display()))
         }
+        Command::Mine {
+            directory,
+            manifest,
+            output,
+            report,
+            ..
+        } => run_batch_mine(directory, manifest, output, report),
         Command::Export { input, output } => {
             let fork = DecisionFork::from_json(&read_text(&input)?)?;
-            let pair = preference_pair(&fork)?;
-            let jsonl = preference_pair_jsonl(&pair)?;
+            let pairs = preference_pairs(&fork)?;
+            let pair_count = pairs.len();
+            let jsonl = preference_pairs_jsonl(&pairs)?;
             write_text(&output, jsonl)?;
-            Ok(format!("wrote preference pair to {}", output.display()))
+            Ok(format!(
+                "wrote {pair_count} preference pair(s) to {}",
+                output.display()
+            ))
+        }
+        Command::Inspect {
+            dataset,
+            preferences,
+            output,
+        } => {
+            let forks: Vec<DecisionFork> = read_jsonl(&dataset)?;
+            let preferences_json: Vec<serde_json::Value> = read_jsonl(&preferences)?;
+            let report = inspect_dataset(&forks, &preferences_json);
+            let issue_count = report.invalid_forks + report.label_leakage.len();
+            let mut json = serde_json::to_string_pretty(&report)?;
+            json.push('\n');
+            write_text(&output, json)?;
+            if issue_count > 0 {
+                return Err(CliError::Inspection {
+                    count: issue_count,
+                    report: output,
+                });
+            }
+            Ok(format!("wrote inspection report to {}", output.display()))
         }
     }
 }
@@ -114,5 +411,82 @@ fn main() -> ExitCode {
             eprintln!("error: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_dir(name: &str) -> PathBuf {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/atomic-write-tests")
+            .join(format!("{name}-{}", std::process::id()));
+        fs::create_dir_all(&directory).expect("create test directory");
+        directory
+    }
+
+    #[test]
+    fn atomic_write_replaces_an_existing_file() {
+        let directory = test_dir("replace");
+        let output = directory.join("dataset.jsonl");
+        let temp = directory.join("dataset.tmp");
+        fs::write(&output, "old contents").expect("existing dataset");
+
+        write_text_with_temp(&output, "new contents\n".to_owned(), &temp)
+            .expect("atomic replacement");
+
+        assert_eq!(
+            fs::read_to_string(&output).expect("published dataset"),
+            "new contents\n"
+        );
+        assert!(!temp.exists());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            fs::set_permissions(&output, fs::Permissions::from_mode(0o640))
+                .expect("set existing permissions");
+            write_text_with_temp(&output, "newer contents\n".to_owned(), &temp)
+                .expect("replace with preserved permissions");
+            assert_eq!(
+                fs::metadata(&output)
+                    .expect("output metadata")
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o640
+            );
+        }
+    }
+
+    #[test]
+    fn failed_temporary_write_preserves_an_existing_file() {
+        let directory = test_dir("failure");
+        let output = directory.join("dataset.jsonl");
+        let temp = directory.join("blocked.tmp");
+        fs::write(&output, "original\n").expect("existing dataset");
+        fs::create_dir(&temp).expect("block temporary file creation");
+
+        write_text_with_temp(&output, "replacement\n".to_owned(), &temp)
+            .expect_err("temporary path is a directory");
+
+        assert_eq!(
+            fs::read_to_string(&output).expect("preserved dataset"),
+            "original\n"
+        );
+    }
+
+    #[test]
+    fn jsonl_reader_skips_blank_lines() {
+        let directory = test_dir("blank-jsonl");
+        let input = directory.join("input.jsonl");
+        fs::write(&input, "\n{}\n  \t\n{\"ok\":true}\n").expect("JSONL with blanks");
+
+        let values: Vec<serde_json::Value> = read_jsonl(&input).expect("read JSONL");
+
+        assert_eq!(values.len(), 2);
+        assert_eq!(values[1]["ok"], true);
     }
 }

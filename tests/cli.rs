@@ -332,6 +332,447 @@ fn cli_mine_rejects_whitespace_only_trajectory_fixtures_at_load() {
 }
 
 #[test]
+fn cli_batch_mines_a_directory_deterministically() {
+    let directory = output_dir("batch-directory");
+    let input = directory.join("input");
+    fs::create_dir(&input).expect("batch input directory");
+    for (source, destination) in [
+        (
+            "fixtures/trajectories/empty-input-success.json",
+            "success.json",
+        ),
+        (
+            "fixtures/trajectories/empty-input-failure.json",
+            "failure.json",
+        ),
+    ] {
+        fs::copy(project_root().join(source), input.join(destination)).expect("copy trajectory");
+    }
+    let dataset = directory.join("forks.jsonl");
+    let report = directory.join("report.json");
+
+    let output = run_cli(&[
+        "mine",
+        "--directory",
+        input.to_str().expect("UTF-8 input path"),
+        "--output",
+        dataset.to_str().expect("UTF-8 dataset path"),
+        "--report",
+        report.to_str().expect("UTF-8 report path"),
+    ]);
+
+    assert!(
+        output.status.success(),
+        "batch mine failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(&dataset)
+            .expect("dataset JSONL")
+            .lines()
+            .count(),
+        1
+    );
+    let report_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&report).expect("validation report"))
+            .expect("report JSON");
+    assert_eq!(report_json["format"], "choicegraph.validation-report");
+    assert_eq!(
+        report_json["forks"][0]["sources"][0]["path"],
+        "failure.json"
+    );
+    assert_eq!(
+        report_json["forks"][0]["sources"][1]["path"],
+        "success.json"
+    );
+    assert!(report_json["errors"].as_array().expect("errors").is_empty());
+}
+
+#[test]
+fn cli_directory_excludes_outputs_and_rejects_report_collisions() {
+    let directory = output_dir("batch-output-exclusion");
+    let input = directory.join("input");
+    fs::create_dir(&input).expect("batch input directory");
+    for fixture in ["empty-input-success.json", "empty-input-failure.json"] {
+        fs::copy(
+            project_root().join("fixtures/trajectories").join(fixture),
+            input.join(fixture),
+        )
+        .expect("copy trajectory");
+    }
+    let dataset = input.join("forks.json");
+    let report = input.join("forks.report.json");
+    let arguments = [
+        "mine",
+        "--directory",
+        input.to_str().expect("UTF-8 input"),
+        "--output",
+        dataset.to_str().expect("UTF-8 output"),
+    ];
+    for run in 0..2 {
+        let output = run_cli(&arguments);
+        assert!(
+            output.status.success(),
+            "run {run} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let report_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&report).expect("report")).expect("report JSON");
+    assert_eq!(report_json["files"].as_array().expect("files").len(), 2);
+
+    let collision = run_cli(&[
+        "mine",
+        "--directory",
+        input.to_str().expect("UTF-8 input"),
+        "--output",
+        dataset.to_str().expect("UTF-8 output"),
+        "--report",
+        dataset.to_str().expect("UTF-8 output"),
+    ]);
+    assert_eq!(collision.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&collision.stderr).contains("must differ"));
+
+    let input_path = input.join("empty-input-success.json");
+    let original = fs::read(&input_path).expect("original input");
+    let collision = run_cli(&[
+        "mine",
+        "--directory",
+        input.to_str().expect("UTF-8 input"),
+        "--output",
+        dataset.to_str().expect("UTF-8 output"),
+        "--report",
+        input_path.to_str().expect("UTF-8 input file"),
+    ]);
+    assert_eq!(collision.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&collision.stderr).contains("must not overwrite input"));
+    assert_eq!(fs::read(&input_path).expect("preserved input"), original);
+}
+
+#[test]
+fn cli_empty_directory_is_an_error() {
+    let directory = output_dir("empty-directory");
+    let input = directory.join("input");
+    fs::create_dir(&input).expect("empty input directory");
+    let dataset = directory.join("forks.jsonl");
+    let report = directory.join("report.json");
+
+    let output = run_cli(&[
+        "mine",
+        "--directory",
+        input.to_str().expect("UTF-8 input"),
+        "--output",
+        dataset.to_str().expect("UTF-8 output"),
+        "--report",
+        report.to_str().expect("UTF-8 report"),
+    ]);
+
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(report).expect("error report"))
+            .expect("report JSON");
+    assert_eq!(
+        report["errors"][0]["message"],
+        "no trajectory JSON files were supplied"
+    );
+}
+
+#[test]
+fn cli_writes_batch_report_when_dataset_publication_fails() {
+    let directory = output_dir("dataset-write-failure");
+    let input = directory.join("input");
+    fs::create_dir(&input).expect("batch input directory");
+    for fixture in ["empty-input-success.json", "empty-input-failure.json"] {
+        fs::copy(
+            project_root().join("fixtures/trajectories").join(fixture),
+            input.join(fixture),
+        )
+        .expect("copy trajectory");
+    }
+    let dataset = directory.join("dataset.jsonl");
+    fs::create_dir(&dataset).expect("block dataset publication");
+    let report = directory.join("report.json");
+
+    let output = run_cli(&[
+        "mine",
+        "--directory",
+        input.to_str().expect("UTF-8 input"),
+        "--output",
+        dataset.to_str().expect("UTF-8 output"),
+        "--report",
+        report.to_str().expect("UTF-8 report"),
+    ]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("could not write"));
+    let report: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(report).expect("report despite write failure"))
+            .expect("report JSON");
+    assert_eq!(report["files"].as_array().expect("files").len(), 2);
+    assert_eq!(report["forks"].as_array().expect("forks").len(), 1);
+}
+
+#[test]
+fn cli_mines_and_exports_an_n_way_fork() {
+    let directory = output_dir("n-way");
+    let input = directory.join("input");
+    fs::create_dir(&input).expect("N-way input directory");
+    for fixture in ["empty-input-success.json", "empty-input-failure.json"] {
+        fs::copy(
+            project_root().join("fixtures/trajectories").join(fixture),
+            input.join(fixture),
+        )
+        .expect("copy trajectory");
+    }
+    let mut third: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(project_root().join("fixtures/trajectories/empty-input-failure.json"))
+            .expect("failure fixture"),
+    )
+    .expect("failure JSON");
+    third["trajectory_id"] = serde_json::json!("attempt-rewrite-parser");
+    third["steps"][3]["content"] =
+        serde_json::json!("Rewrite the parser without adding a regression test.");
+    fs::write(input.join("third.json"), third.to_string()).expect("third trajectory");
+    let dataset = directory.join("forks.jsonl");
+    let report = directory.join("report.json");
+
+    let mine = run_cli(&[
+        "mine",
+        "--directory",
+        input.to_str().expect("UTF-8 input path"),
+        "--output",
+        dataset.to_str().expect("UTF-8 dataset path"),
+        "--report",
+        report.to_str().expect("UTF-8 report path"),
+    ]);
+
+    assert!(
+        mine.status.success(),
+        "N-way mine failed: {}",
+        String::from_utf8_lossy(&mine.stderr)
+    );
+    let fork_json = fs::read_to_string(&dataset).expect("N-way dataset");
+    let fork: serde_json::Value = serde_json::from_str(&fork_json).expect("N-way fork");
+    assert_eq!(fork["candidates"].as_array().expect("candidates").len(), 3);
+    let fork_path = directory.join("fork.json");
+    fs::write(&fork_path, &fork_json).expect("single N-way fork");
+    let preferences = directory.join("pairs.jsonl");
+    let export = run_cli(&[
+        "export",
+        fork_path.to_str().expect("UTF-8 fork path"),
+        "--output",
+        preferences.to_str().expect("UTF-8 preferences path"),
+    ]);
+    assert!(export.status.success());
+    let pairs = fs::read_to_string(&preferences).expect("N-way preferences");
+    assert_eq!(pairs.lines().count(), 2);
+    assert!(!pairs.contains("hidden_outcome"));
+    assert!(!pairs.contains("verified result"));
+}
+
+#[test]
+fn cli_batch_reports_a_malformed_file_and_keeps_valid_forks() {
+    let directory = output_dir("batch-malformed");
+    let input = directory.join("input");
+    fs::create_dir(&input).expect("batch input directory");
+    for fixture in ["empty-input-success.json", "empty-input-failure.json"] {
+        fs::copy(
+            project_root().join("fixtures/trajectories").join(fixture),
+            input.join(fixture),
+        )
+        .expect("copy trajectory");
+    }
+    fs::write(input.join("malformed.json"), "{ not JSON").expect("malformed input");
+    let dataset = directory.join("forks.jsonl");
+    let report = directory.join("report.json");
+
+    let output = run_cli(&[
+        "mine",
+        "--directory",
+        input.to_str().expect("UTF-8 input path"),
+        "--output",
+        dataset.to_str().expect("UTF-8 dataset path"),
+        "--report",
+        report.to_str().expect("UTF-8 report path"),
+    ]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("found 1 error"));
+    assert_eq!(
+        fs::read_to_string(&dataset)
+            .expect("partial dataset")
+            .lines()
+            .count(),
+        1
+    );
+    let report_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&report).expect("validation report"))
+            .expect("report JSON");
+    let malformed = report_json["files"]
+        .as_array()
+        .expect("file reports")
+        .iter()
+        .find(|file| file["path"] == "malformed.json")
+        .expect("malformed file report");
+    assert_eq!(malformed["valid"], false);
+    assert!(
+        malformed["error"]
+            .as_str()
+            .expect("file error")
+            .contains("malformed trajectory JSON")
+    );
+}
+
+#[test]
+fn cli_batch_mines_a_manifest_with_relative_sources() {
+    let directory = output_dir("batch-manifest");
+    let input = directory.join("input");
+    fs::create_dir(&input).expect("manifest input directory");
+    for fixture in ["empty-input-success.json", "empty-input-failure.json"] {
+        fs::copy(
+            project_root().join("fixtures/trajectories").join(fixture),
+            input.join(fixture),
+        )
+        .expect("copy trajectory");
+    }
+    let manifest = input.join("manifest.json");
+    fs::write(
+        &manifest,
+        serde_json::json!(["empty-input-failure.json", "empty-input-success.json"]).to_string(),
+    )
+    .expect("manifest JSON");
+    let dataset = directory.join("forks.jsonl");
+    let report = directory.join("report.json");
+
+    let output = run_cli(&[
+        "mine",
+        "--manifest",
+        manifest.to_str().expect("UTF-8 manifest path"),
+        "--output",
+        dataset.to_str().expect("UTF-8 dataset path"),
+        "--report",
+        report.to_str().expect("UTF-8 report path"),
+    ]);
+
+    assert!(
+        output.status.success(),
+        "manifest mine failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&report).expect("validation report"))
+            .expect("report JSON");
+    assert_eq!(
+        report_json["forks"][0]["sources"][0]["path"],
+        "empty-input-failure.json"
+    );
+}
+
+#[test]
+fn cli_inspects_quality_and_rejects_label_leakage() {
+    let directory = output_dir("inspect");
+    let dataset = directory.join("forks.jsonl");
+    let mining_report = directory.join("mining-report.json");
+    let preferences = directory.join("pairs.jsonl");
+    let inspection = directory.join("inspection.json");
+    let mine = run_cli(&[
+        "mine",
+        "--manifest",
+        "fixtures/manifests/empty-input.json",
+        "--output",
+        dataset.to_str().expect("UTF-8 dataset path"),
+        "--report",
+        mining_report.to_str().expect("UTF-8 mining report path"),
+    ]);
+    assert!(mine.status.success());
+    let export = run_cli(&[
+        "export",
+        "fixtures/forks/swapped-candidates.json",
+        "--output",
+        preferences.to_str().expect("UTF-8 preferences path"),
+    ]);
+    assert!(export.status.success());
+
+    let output = run_cli(&[
+        "inspect",
+        dataset.to_str().expect("UTF-8 dataset path"),
+        preferences.to_str().expect("UTF-8 preferences path"),
+        "--output",
+        inspection.to_str().expect("UTF-8 inspection path"),
+    ]);
+
+    assert!(
+        output.status.success(),
+        "inspection failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&inspection).expect("inspection report"))
+            .expect("inspection JSON");
+    assert_eq!(report["forks"], 1);
+    assert_eq!(report["valid_forks"], 1);
+    assert_eq!(report["verified_candidates"], 2);
+    assert_eq!(report["unverified_candidates"], 0);
+    assert_eq!(report["divergence_depths"][0]["divergence_index"], 3);
+    assert!(
+        report["label_leakage"]
+            .as_array()
+            .expect("leaks")
+            .is_empty()
+    );
+
+    let mut leaked: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&preferences).expect("preference JSONL"))
+            .expect("preference JSON");
+    leaked["status"] = serde_json::json!("success");
+    leaked["shared_prefix"][0]["content"] =
+        serde_json::json!("The empty-input regression test and full parser suite pass.");
+    fs::write(&preferences, leaked.to_string()).expect("leaked preference");
+
+    let output = run_cli(&[
+        "inspect",
+        dataset.to_str().expect("UTF-8 dataset path"),
+        preferences.to_str().expect("UTF-8 preferences path"),
+        "--output",
+        inspection.to_str().expect("UTF-8 inspection path"),
+    ]);
+
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&inspection).expect("updated inspection"))
+            .expect("inspection JSON");
+    let issues = report["label_leakage"].as_array().expect("leakage issues");
+    assert!(issues.iter().any(|issue| {
+        issue
+            .as_str()
+            .is_some_and(|issue| issue.contains("hidden label field"))
+    }));
+    assert!(issues.iter().any(|issue| {
+        issue
+            .as_str()
+            .is_some_and(|issue| issue.contains("hidden evidence"))
+    }));
+}
+
+#[test]
+fn cli_usage_errors_exit_with_code_two() {
+    for arguments in [
+        vec![],
+        vec!["mine"],
+        vec!["export", "fixtures/forks/swapped-candidates.json"],
+        vec!["unknown"],
+    ] {
+        let output = run_cli(&arguments);
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+        assert!(output.stdout.is_empty(), "{arguments:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("Usage:"),
+            "{arguments:?}"
+        );
+    }
+}
+
+#[test]
 fn cli_export_rejects_whitespace_only_fork_fixtures_without_writing_output() {
     for (fixture, expected) in [
         (

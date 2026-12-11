@@ -1,7 +1,7 @@
 use choicegraph::{
     DecisionFork, ExportError, FORMAT_VERSION, ForkValidationError, FormatError, MineError,
-    Outcome, OutcomeStatus, Step, StepKind, TRAJECTORY_FORMAT, Trajectory, mine_pair,
-    preference_pair, preference_pair_jsonl,
+    Outcome, OutcomeStatus, Step, StepKind, TRAJECTORY_FORMAT, Trajectory,
+    TrajectoryValidationError, mine_pair, preference_pair, preference_pair_jsonl, preference_pairs,
 };
 use serde_json::{Value, json};
 
@@ -39,6 +39,23 @@ fn valid_fork() -> Value {
             }
         ]
     })
+}
+
+fn with_candidate_count(count: usize) -> Value {
+    let mut fork = valid_fork();
+    let templates = fork["candidates"].as_array().expect("candidates").clone();
+    fork["candidates"] = (0..count)
+        .map(|index| {
+            let mut candidate = templates[index % 2].clone();
+            candidate["trajectory_id"] = json!(format!("candidate-{index:03}"));
+            candidate["action"] = json!(format!("action-{index:03}"));
+            candidate
+        })
+        .collect();
+    if count > 2 {
+        fork["version"] = json!(2);
+    }
+    fork
 }
 
 fn load(fork: &Value) -> Result<DecisionFork, FormatError> {
@@ -92,14 +109,14 @@ fn rejects_an_empty_fork_id() {
 }
 
 #[test]
-fn rejects_fewer_or_more_than_two_candidates() {
+fn rejects_fewer_than_two_candidates_and_accepts_n_way_forks() {
     let mut one = valid_fork();
     one["candidates"].as_array_mut().expect("candidates").pop();
     let (error, message) = rejection(&one);
     assert_eq!(error, ForkValidationError::CandidateCount { count: 1 });
     assert_eq!(
         message,
-        "invalid decision fork: expected exactly 2 candidates, found 1"
+        "invalid decision fork: expected at least 2 candidates, found 1"
     );
 
     let mut none = valid_fork();
@@ -115,8 +132,69 @@ fn rejects_fewer_or_more_than_two_candidates() {
         .as_array_mut()
         .expect("candidates")
         .push(extra);
-    let (error, _) = rejection(&three);
-    assert_eq!(error, ForkValidationError::CandidateCount { count: 3 });
+    assert!(matches!(
+        rejection(&three).0,
+        ForkValidationError::VersionCandidateCount {
+            version: 1,
+            count: 3
+        }
+    ));
+    three["version"] = json!(2);
+    let loaded = load(&three).expect("three contrasting candidates");
+    assert_eq!(loaded.candidates.len(), 3);
+    assert!(loaded.candidates.iter().any(|candidate| {
+        candidate.trajectory_id == "third-attempt"
+            && candidate.hidden_outcome.status == OutcomeStatus::Failure
+    }));
+}
+
+#[test]
+fn caps_candidate_count_and_preference_pair_expansion() {
+    let too_many = with_candidate_count(65);
+    assert_eq!(
+        rejection(&too_many).0,
+        ForkValidationError::TooManyCandidates {
+            count: 65,
+            maximum: 64
+        }
+    );
+
+    let expansion = with_candidate_count(64);
+    assert!(matches!(
+        preference_pairs(&unchecked(&expansion)),
+        Err(ExportError::TooManyPairs {
+            count: 1024,
+            maximum: 256
+        })
+    ));
+}
+
+#[test]
+fn rejects_non_adjacent_duplicate_actions_in_three_way_forks() {
+    let mut fork = with_candidate_count(3);
+    fork["candidates"][0]["action"] = json!("A");
+    fork["candidates"][1]["action"] = json!("B");
+    fork["candidates"][2]["action"] = json!("A");
+
+    assert_eq!(
+        rejection(&fork).0,
+        ForkValidationError::IdenticalCandidateActions
+    );
+}
+
+#[test]
+fn permuted_three_way_forks_serialize_to_identical_bytes() {
+    let original = with_candidate_count(3);
+    let mut permuted = original.clone();
+    let candidates = permuted["candidates"].as_array_mut().expect("candidates");
+    candidates.rotate_left(1);
+
+    let original = load(&original).expect("original three-way fork");
+    let permuted = load(&permuted).expect("permuted three-way fork");
+    assert_eq!(
+        serde_json::to_vec_pretty(&original).expect("original bytes"),
+        serde_json::to_vec_pretty(&permuted).expect("permuted bytes")
+    );
 }
 
 #[test]
@@ -255,7 +333,7 @@ fn rejects_candidate_outcomes_that_do_not_contrast() {
     assert_eq!(error, ForkValidationError::NoContrastingOutcomes);
     assert_eq!(
         message,
-        "invalid decision fork: candidate outcomes do not contrast; expected one success and one failure"
+        "invalid decision fork: candidate outcomes do not contrast; expected at least one success and one failure"
     );
 }
 
@@ -353,8 +431,7 @@ fn mining_refuses_to_emit_a_fork_that_loading_would_reject() {
     let error = mine_pair(&success, &failure).expect_err("empty candidate action");
     assert!(matches!(
         error,
-        MineError::InvalidFork(ForkValidationError::EmptyCandidateAction { ref trajectory_id })
-            if trajectory_id == "successful-attempt"
+        MineError::InvalidTrajectory(TrajectoryValidationError::EmptyStepContent { index: 1 })
     ));
 }
 
@@ -685,7 +762,7 @@ fn mining_refuses_an_empty_trajectory_id() {
     assert!(
         matches!(
             error,
-            MineError::InvalidFork(ForkValidationError::EmptyTrajectoryId)
+            MineError::InvalidTrajectory(TrajectoryValidationError::EmptyTrajectoryId)
         ),
         "unexpected error: {error:?}"
     );
@@ -717,7 +794,7 @@ fn mining_refuses_empty_shared_prefix_step_content() {
     assert!(
         matches!(
             error,
-            MineError::InvalidFork(ForkValidationError::EmptyPrefixStepContent { index: 2 })
+            MineError::InvalidTrajectory(TrajectoryValidationError::EmptyStepContent { index: 2 })
         ),
         "unexpected error: {error:?}"
     );
@@ -865,8 +942,8 @@ fn mining_refuses_whitespace_only_ids_prefix_content_and_actions() {
     failure.trajectory_id = " \t".to_owned();
     assert!(matches!(
         mine_pair(&success, &failure),
-        Err(MineError::InvalidFork(
-            ForkValidationError::EmptyTrajectoryId
+        Err(MineError::InvalidTrajectory(
+            TrajectoryValidationError::EmptyTrajectoryId
         ))
     ));
 
@@ -875,8 +952,8 @@ fn mining_refuses_whitespace_only_ids_prefix_content_and_actions() {
     failure.steps[1].content = "  ".to_owned();
     assert!(matches!(
         mine_pair(&success, &failure),
-        Err(MineError::InvalidFork(
-            ForkValidationError::EmptyPrefixStepContent { index: 1 }
+        Err(MineError::InvalidTrajectory(
+            TrajectoryValidationError::EmptyStepContent { index: 1 }
         ))
     ));
 
@@ -884,7 +961,8 @@ fn mining_refuses_whitespace_only_ids_prefix_content_and_actions() {
     success.steps[3].content = "\n".to_owned();
     assert!(matches!(
         mine_pair(&success, &failure),
-        Err(MineError::InvalidFork(ForkValidationError::EmptyCandidateAction { ref trajectory_id }))
-            if trajectory_id == "successful-attempt"
+        Err(MineError::InvalidTrajectory(
+            TrajectoryValidationError::EmptyStepContent { index: 3 }
+        ))
     ));
 }
