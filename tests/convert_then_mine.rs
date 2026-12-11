@@ -124,7 +124,9 @@ fn mine_refuses_to_overwrite_its_jsonl_input() {
     ]);
     assert!(!output.status.success());
     assert_eq!(fs::read(&native).expect("input survives"), before);
-    assert!(!report.exists());
+    assert!(!directory.join("forks.jsonl").exists());
+    assert!(!directory.join("forks.report.json").exists());
+    let _ = report;
 }
 
 #[test]
