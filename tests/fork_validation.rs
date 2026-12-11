@@ -1,7 +1,7 @@
 use choicegraph::{
     DecisionFork, ExportError, FORMAT_VERSION, ForkValidationError, FormatError, MineError,
-    Outcome, OutcomeStatus, Step, StepKind, TRAJECTORY_FORMAT, Trajectory, mine_pair,
-    preference_pair, preference_pair_jsonl,
+    Outcome, OutcomeStatus, Step, StepKind, TRAJECTORY_FORMAT, Trajectory,
+    TrajectoryValidationError, mine_pair, preference_pair, preference_pair_jsonl,
 };
 use serde_json::{Value, json};
 
@@ -353,8 +353,7 @@ fn mining_refuses_to_emit_a_fork_that_loading_would_reject() {
     let error = mine_pair(&success, &failure).expect_err("empty candidate action");
     assert!(matches!(
         error,
-        MineError::InvalidFork(ForkValidationError::EmptyCandidateAction { ref trajectory_id })
-            if trajectory_id == "successful-attempt"
+        MineError::InvalidTrajectory(TrajectoryValidationError::EmptyStepContent { index: 1 })
     ));
 }
 
@@ -685,7 +684,7 @@ fn mining_refuses_an_empty_trajectory_id() {
     assert!(
         matches!(
             error,
-            MineError::InvalidFork(ForkValidationError::EmptyTrajectoryId)
+            MineError::InvalidTrajectory(TrajectoryValidationError::EmptyTrajectoryId)
         ),
         "unexpected error: {error:?}"
     );
@@ -717,7 +716,7 @@ fn mining_refuses_empty_shared_prefix_step_content() {
     assert!(
         matches!(
             error,
-            MineError::InvalidFork(ForkValidationError::EmptyPrefixStepContent { index: 2 })
+            MineError::InvalidTrajectory(TrajectoryValidationError::EmptyStepContent { index: 2 })
         ),
         "unexpected error: {error:?}"
     );
@@ -865,8 +864,8 @@ fn mining_refuses_whitespace_only_ids_prefix_content_and_actions() {
     failure.trajectory_id = " \t".to_owned();
     assert!(matches!(
         mine_pair(&success, &failure),
-        Err(MineError::InvalidFork(
-            ForkValidationError::EmptyTrajectoryId
+        Err(MineError::InvalidTrajectory(
+            TrajectoryValidationError::EmptyTrajectoryId
         ))
     ));
 
@@ -875,8 +874,8 @@ fn mining_refuses_whitespace_only_ids_prefix_content_and_actions() {
     failure.steps[1].content = "  ".to_owned();
     assert!(matches!(
         mine_pair(&success, &failure),
-        Err(MineError::InvalidFork(
-            ForkValidationError::EmptyPrefixStepContent { index: 1 }
+        Err(MineError::InvalidTrajectory(
+            TrajectoryValidationError::EmptyStepContent { index: 1 }
         ))
     ));
 
@@ -884,7 +883,8 @@ fn mining_refuses_whitespace_only_ids_prefix_content_and_actions() {
     success.steps[3].content = "\n".to_owned();
     assert!(matches!(
         mine_pair(&success, &failure),
-        Err(MineError::InvalidFork(ForkValidationError::EmptyCandidateAction { ref trajectory_id }))
-            if trajectory_id == "successful-attempt"
+        Err(MineError::InvalidTrajectory(
+            TrajectoryValidationError::EmptyStepContent { index: 3 }
+        ))
     ));
 }

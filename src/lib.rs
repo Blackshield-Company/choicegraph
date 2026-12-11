@@ -404,6 +404,8 @@ pub enum FormatError {
 
 #[derive(Debug, Error)]
 pub enum MineError {
+    #[error("invalid trajectory: {0}")]
+    InvalidTrajectory(#[source] TrajectoryValidationError),
     #[error("trajectories are for different tasks: '{left}' and '{right}'")]
     TaskMismatch { left: String, right: String },
     #[error("trajectories do not have a common prefix")]
@@ -437,6 +439,9 @@ pub fn mine_pair(left: &Trajectory, right: &Trajectory) -> Result<DecisionFork, 
     };
 
     for trajectory in [left, right] {
+        trajectory
+            .validate()
+            .map_err(MineError::InvalidTrajectory)?;
         if !trajectory.outcome.verified {
             return Err(MineError::UnverifiedOutcome {
                 trajectory_id: trajectory.trajectory_id.clone(),
@@ -486,13 +491,7 @@ pub fn mine_pair(left: &Trajectory, right: &Trajectory) -> Result<DecisionFork, 
         ],
     };
     fork.fork_id = fork.expected_fork_id();
-    // Already in canonical order from the sort above; keep one source of truth.
     fork.canonicalize();
-    // Never emit a fork that `DecisionFork::from_json` would reject.
-    // This also rejects blank trajectory IDs, blank prefix-step content and
-    // actions, and duplicate trajectory IDs coming from the input
-    // trajectories, including trajectories built in memory rather than
-    // loaded through `Trajectory::from_json`.
     fork.validate().map_err(MineError::InvalidFork)?;
     Ok(fork)
 }

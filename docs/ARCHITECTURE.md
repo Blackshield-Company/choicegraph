@@ -53,7 +53,7 @@ No later steps influence alignment. This avoids skipping an earlier observation 
 
 A zero-step trajectory loads; it is a valid record that simply cannot be mined (`trajectories do not have a common prefix`). Nothing in the format required steps before, so this keeps existing behavior.
 
-Mining does not re-run trajectory validation. Library callers can build `Trajectory` values in memory without `from_json`, so `mine_pair` keeps its own fork validation as the backstop for blank IDs, prefix content and actions.
+`mine_pair` also runs trajectory validation for both inputs. Library callers can build `Trajectory` values in memory without `from_json`, so this keeps programmatic mining consistent with the CLI, including for blank steps after the divergence. Final fork validation remains a backstop for rules spanning both trajectories, such as duplicate trajectory IDs.
 
 ## Fork validation
 

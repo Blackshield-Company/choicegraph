@@ -1,7 +1,7 @@
 use choicegraph::{
     DECISION_FORK_FORMAT, FORMAT_VERSION, FormatError, MineError, Outcome, OutcomeStatus, Step,
-    StepKind, TRAJECTORY_FORMAT, Trajectory, common_prefix, mine_pair, preference_pair,
-    preference_pair_jsonl,
+    StepKind, TRAJECTORY_FORMAT, Trajectory, TrajectoryValidationError, common_prefix, mine_pair,
+    preference_pair, preference_pair_jsonl,
 };
 
 fn trajectory(id: &str, status: OutcomeStatus, steps: Vec<Step>) -> Trajectory {
@@ -165,6 +165,27 @@ fn produces_identical_json_regardless_of_input_order() {
     );
     assert_eq!(forward.candidates[0].trajectory_id, "failed-attempt");
     assert_eq!(forward.candidates[1].trajectory_id, "successful-attempt");
+}
+
+#[test]
+fn rejects_blank_steps_after_divergence_for_in_memory_inputs() {
+    for invalid_left in [false, true] {
+        let (mut success, mut failure) = contrasting_trajectories();
+        if invalid_left {
+            success.steps.push(step(StepKind::Observation, "\t"));
+        } else {
+            failure.steps.push(step(StepKind::Observation, "\t"));
+        }
+
+        for result in [mine_pair(&success, &failure), mine_pair(&failure, &success)] {
+            assert!(matches!(
+                result,
+                Err(MineError::InvalidTrajectory(
+                    TrajectoryValidationError::EmptyStepContent { index: 4 }
+                ))
+            ));
+        }
+    }
 }
 
 #[test]
