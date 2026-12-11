@@ -24,3 +24,13 @@
 ## Roadmap constraints
 
 N-way mining must retain the existing fork ID rule rather than introduce content-addressed IDs. A single fork at a task/divergence must therefore hold all candidates for that divergence. Pairwise preference export needs explicit N-way semantics, and batch processing must not silently overwrite conflicting forks with the same ID.
+
+## Review fixes
+
+- Added decision-fork version 2 for N-way forks, retained exactly two candidates in version 1, and tested version compatibility and canonical serialization.
+- Added deterministic pairwise batch fallback with skipped-attempt reporting; third attempts with duplicate actions or earlier observation divergences no longer remove a minable fork.
+- Scoped decoded-string evidence checks to each preference's own fork, excluded generated paths from directory inputs, and rejected report collisions.
+- Limited forks to 64 candidates and exports to 256 pairs; added non-adjacent duplicate and empty-directory regressions.
+- Preserved permissions across replacement writes, documented rename guarantees, and ensured batch reports survive dataset publication failures.
+- Added a dedicated N-way `preference_pair` error, blank-line JSONL handling, a non-exhaustive `MineError`, and an Unreleased changelog.
+- Deferred: none.
