@@ -167,6 +167,14 @@ The report defaults to the output path with its extension replaced by `.report.j
 
 Read and parse failures do not prevent other files from being mined. The dataset and report are each published atomically even when validation fails; the CLI then exits with code 1. Task-level failures, including non-pair groups and duplicate candidates, are reported without emitting a fork for that task.
 
+## Dataset inspection reports
+
+`choicegraph inspect FORKS.jsonl PAIRS.jsonl --output REPORT.json` reads decision-fork JSONL and preference-pair JSONL without treating the hidden fork outcomes as exportable fields. It writes `choicegraph.inspection-report` version 1 as deterministic pretty JSON with one trailing newline.
+
+The report contains total, valid, and invalid `forks`; per-task `tasks` counts; `divergence_depths` counts sorted by index; `verified_candidates` and `unverified_candidates`; the number of `preference_pairs`; and sorted `label_leakage` issues. Format/version mismatches and semantic-validation failures count as invalid forks. Structural JSON or JSONL errors instead identify the file and line and prevent inspection.
+
+Every preference line must deserialize as the exact preference-pair schema. The leakage check also rejects `candidates`, `hidden_outcome`, `outcome`, `evidence`, `verified`, or `status` object keys at any nesting depth and searches for every non-empty hidden evidence string in the serialized preference. Natural-language occurrences of words such as “success” are not treated as labels by themselves. Invalid forks or leakage issues are recorded in the atomically written report and produce exit code 1; a clean report exits successfully.
+
 ## ATIF status
 
 There is no ATIF adapter in version 1 and no full ATIF compatibility claim. A future adapter should explicitly map ATIF records to this native format and back where lossless, with conformance fixtures documenting any discarded metadata. See [INTEGRATION.md](INTEGRATION.md).

@@ -18,6 +18,7 @@ Choicegraph is an experimental scaffold. The roadmap prioritizes trustworthy dat
 - [x] Add batch directory/manifest mining, stable source references, and validation reports.
 - Add fork deduplication without replacing the required task/divergence fork IDs.
 - [x] Publish dataset outputs atomically with temporary-file-then-rename writes.
+- [x] Add dataset inspection, quality summaries, and label-leakage checks.
 
 ## Then: richer forks
 
@@ -30,7 +31,6 @@ Choicegraph is an experimental scaffold. The roadmap prioritizes trustworthy dat
 ## Later: interoperability and evaluation
 
 - Build a versioned ATIF adapter with conformance fixtures and an explicit compatibility statement limited to what passes.
-- Add dataset inspection, quality summaries, and label-leakage checks.
 - Evaluate exported preferences with external tooling; keep model calls and training outside the deterministic mining core.
 - Version format migrations and preserve backward-compatible readers where practical.
 

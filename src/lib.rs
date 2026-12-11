@@ -385,6 +385,150 @@ pub fn preference_pair_jsonl(pair: &PreferencePair) -> Result<String, serde_json
     Ok(json)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskQuality {
+    pub task_id: String,
+    pub forks: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DivergenceDepth {
+    pub divergence_index: usize,
+    pub forks: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InspectionReport {
+    pub format: String,
+    pub version: u32,
+    pub forks: usize,
+    pub valid_forks: usize,
+    pub invalid_forks: usize,
+    pub tasks: Vec<TaskQuality>,
+    pub divergence_depths: Vec<DivergenceDepth>,
+    pub verified_candidates: usize,
+    pub unverified_candidates: usize,
+    pub preference_pairs: usize,
+    pub label_leakage: Vec<String>,
+}
+
+pub fn inspect_dataset(
+    forks: &[DecisionFork],
+    preferences: &[serde_json::Value],
+) -> InspectionReport {
+    let mut tasks: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut depths: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut verified_candidates = 0;
+    let mut unverified_candidates = 0;
+    let mut invalid_forks = 0;
+    for fork in forks {
+        *tasks.entry(fork.task_id.as_str()).or_default() += 1;
+        *depths.entry(fork.divergence_index).or_default() += 1;
+        for candidate in &fork.candidates {
+            if candidate.hidden_outcome.verified {
+                verified_candidates += 1;
+            } else {
+                unverified_candidates += 1;
+            }
+        }
+        if fork.format != DECISION_FORK_FORMAT
+            || fork.version != FORMAT_VERSION
+            || fork.validate().is_err()
+        {
+            invalid_forks += 1;
+        }
+    }
+
+    let mut label_leakage = Vec::new();
+    for (index, preference) in preferences.iter().enumerate() {
+        let line = index + 1;
+        if let Err(error) = serde_json::from_value::<PreferencePair>(preference.clone()) {
+            label_leakage.push(format!(
+                "preference line {line} does not match the preference-pair schema: {error}"
+            ));
+        }
+        collect_hidden_fields(preference, "$", line, &mut label_leakage);
+        let serialized = serde_json::to_string(preference).expect("JSON value serialization");
+        for fork in forks {
+            for candidate in &fork.candidates {
+                let evidence = &candidate.hidden_outcome.evidence;
+                if !evidence.is_empty() && serialized.contains(evidence) {
+                    label_leakage.push(format!(
+                        "preference line {line} contains hidden evidence from fork '{}'",
+                        fork.fork_id
+                    ));
+                }
+            }
+        }
+    }
+    label_leakage.sort();
+    label_leakage.dedup();
+
+    InspectionReport {
+        format: "choicegraph.inspection-report".to_owned(),
+        version: FORMAT_VERSION,
+        forks: forks.len(),
+        valid_forks: forks.len() - invalid_forks,
+        invalid_forks,
+        tasks: tasks
+            .into_iter()
+            .map(|(task_id, forks)| TaskQuality {
+                task_id: task_id.to_owned(),
+                forks,
+            })
+            .collect(),
+        divergence_depths: depths
+            .into_iter()
+            .map(|(divergence_index, forks)| DivergenceDepth {
+                divergence_index,
+                forks,
+            })
+            .collect(),
+        verified_candidates,
+        unverified_candidates,
+        preference_pairs: preferences.len(),
+        label_leakage,
+    }
+}
+
+fn collect_hidden_fields(
+    value: &serde_json::Value,
+    path: &str,
+    line: usize,
+    issues: &mut Vec<String>,
+) {
+    match value {
+        serde_json::Value::Object(object) => {
+            for (key, child) in object {
+                let child_path = format!("{path}.{key}");
+                if matches!(
+                    key.as_str(),
+                    "candidates"
+                        | "hidden_outcome"
+                        | "outcome"
+                        | "evidence"
+                        | "verified"
+                        | "status"
+                ) {
+                    issues.push(format!(
+                        "preference line {line} contains hidden label field '{child_path}'"
+                    ));
+                }
+                collect_hidden_fields(child, &child_path, line, issues);
+            }
+        }
+        serde_json::Value::Array(array) => {
+            for (index, child) in array.iter().enumerate() {
+                collect_hidden_fields(child, &format!("{path}[{index}]"), line, issues);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum FormatError {
     #[error("malformed trajectory JSON: {0}")]

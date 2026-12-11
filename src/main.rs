@@ -8,11 +8,11 @@ use std::{
 
 use choicegraph::{
     BatchError, DecisionFork, ExportError, ForkSources, FormatError, MineError, SourcedTrajectory,
-    Trajectory, decision_forks_jsonl, mine_batch, mine_pair, preference_pair,
+    Trajectory, decision_forks_jsonl, inspect_dataset, mine_batch, mine_pair, preference_pair,
     preference_pair_jsonl,
 };
 use clap::{Parser, Subcommand};
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
 #[derive(Debug, Parser)]
@@ -67,6 +67,15 @@ enum Command {
         #[arg(short, long, value_name = "PATH")]
         output: PathBuf,
     },
+    /// Inspect a decision-fork dataset and its preference export.
+    Inspect {
+        #[arg(value_name = "DECISION_FORKS_JSONL")]
+        dataset: PathBuf,
+        #[arg(value_name = "PREFERENCES_JSONL")]
+        preferences: PathBuf,
+        #[arg(short, long, value_name = "PATH")]
+        output: PathBuf,
+    },
 }
 
 #[derive(Debug, Error)]
@@ -97,6 +106,15 @@ enum CliError {
     },
     #[error("batch validation found {count} error(s); see '{report}'")]
     BatchValidation { count: usize, report: PathBuf },
+    #[error("could not parse '{path}' at JSONL line {line}: {source}")]
+    Jsonl {
+        path: PathBuf,
+        line: usize,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("inspection found {count} quality issue(s); see '{report}'")]
+    Inspection { count: usize, report: PathBuf },
     #[error("could not serialize JSON output: {0}")]
     Serialize(#[from] serde_json::Error),
 }
@@ -106,6 +124,20 @@ fn read_text(path: &Path) -> Result<String, CliError> {
         path: path.to_owned(),
         source,
     })
+}
+
+fn read_jsonl<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, CliError> {
+    let text = read_text(path)?;
+    text.lines()
+        .enumerate()
+        .map(|(index, line)| {
+            serde_json::from_str(line).map_err(|source| CliError::Jsonl {
+                path: path.to_owned(),
+                line: index + 1,
+                source,
+            })
+        })
+        .collect()
 }
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
@@ -296,6 +328,26 @@ fn run(cli: Cli) -> Result<String, CliError> {
             let jsonl = preference_pair_jsonl(&pair)?;
             write_text(&output, jsonl)?;
             Ok(format!("wrote preference pair to {}", output.display()))
+        }
+        Command::Inspect {
+            dataset,
+            preferences,
+            output,
+        } => {
+            let forks: Vec<DecisionFork> = read_jsonl(&dataset)?;
+            let preferences_json: Vec<serde_json::Value> = read_jsonl(&preferences)?;
+            let report = inspect_dataset(&forks, &preferences_json);
+            let issue_count = report.invalid_forks + report.label_leakage.len();
+            let mut json = serde_json::to_string_pretty(&report)?;
+            json.push('\n');
+            write_text(&output, json)?;
+            if issue_count > 0 {
+                return Err(CliError::Inspection {
+                    count: issue_count,
+                    report: output,
+                });
+            }
+            Ok(format!("wrote inspection report to {}", output.display()))
         }
     }
 }

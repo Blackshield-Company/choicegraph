@@ -487,6 +487,92 @@ fn cli_batch_mines_a_manifest_with_relative_sources() {
 }
 
 #[test]
+fn cli_inspects_quality_and_rejects_label_leakage() {
+    let directory = output_dir("inspect");
+    let dataset = directory.join("forks.jsonl");
+    let mining_report = directory.join("mining-report.json");
+    let preferences = directory.join("pairs.jsonl");
+    let inspection = directory.join("inspection.json");
+    let mine = run_cli(&[
+        "mine",
+        "--manifest",
+        "fixtures/manifests/empty-input.json",
+        "--output",
+        dataset.to_str().expect("UTF-8 dataset path"),
+        "--report",
+        mining_report.to_str().expect("UTF-8 mining report path"),
+    ]);
+    assert!(mine.status.success());
+    let export = run_cli(&[
+        "export",
+        "fixtures/forks/swapped-candidates.json",
+        "--output",
+        preferences.to_str().expect("UTF-8 preferences path"),
+    ]);
+    assert!(export.status.success());
+
+    let output = run_cli(&[
+        "inspect",
+        dataset.to_str().expect("UTF-8 dataset path"),
+        preferences.to_str().expect("UTF-8 preferences path"),
+        "--output",
+        inspection.to_str().expect("UTF-8 inspection path"),
+    ]);
+
+    assert!(
+        output.status.success(),
+        "inspection failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&inspection).expect("inspection report"))
+            .expect("inspection JSON");
+    assert_eq!(report["forks"], 1);
+    assert_eq!(report["valid_forks"], 1);
+    assert_eq!(report["verified_candidates"], 2);
+    assert_eq!(report["unverified_candidates"], 0);
+    assert_eq!(report["divergence_depths"][0]["divergence_index"], 3);
+    assert!(
+        report["label_leakage"]
+            .as_array()
+            .expect("leaks")
+            .is_empty()
+    );
+
+    let mut leaked: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&preferences).expect("preference JSONL"))
+            .expect("preference JSON");
+    leaked["status"] = serde_json::json!("success");
+    leaked["shared_prefix"][0]["content"] =
+        serde_json::json!("The empty-input regression test and full parser suite pass.");
+    fs::write(&preferences, leaked.to_string()).expect("leaked preference");
+
+    let output = run_cli(&[
+        "inspect",
+        dataset.to_str().expect("UTF-8 dataset path"),
+        preferences.to_str().expect("UTF-8 preferences path"),
+        "--output",
+        inspection.to_str().expect("UTF-8 inspection path"),
+    ]);
+
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&inspection).expect("updated inspection"))
+            .expect("inspection JSON");
+    let issues = report["label_leakage"].as_array().expect("leakage issues");
+    assert!(issues.iter().any(|issue| {
+        issue
+            .as_str()
+            .is_some_and(|issue| issue.contains("hidden label field"))
+    }));
+    assert!(issues.iter().any(|issue| {
+        issue
+            .as_str()
+            .is_some_and(|issue| issue.contains("hidden evidence"))
+    }));
+}
+
+#[test]
 fn cli_usage_errors_exit_with_code_two() {
     for arguments in [
         vec![],

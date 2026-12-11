@@ -16,6 +16,7 @@ Choicegraph is an experimental, local-only Rust CLI and library for mining **ver
 - Exports one simple preference-pair JSONL record with a successful `chosen` action and failed `rejected` action; outcome labels are omitted from this export.
 - Produces deterministic output regardless of trajectory argument order.
 - Batch-mines directory or JSON-manifest inputs grouped by `task_id`, with stable source references and per-file validation reports.
+- Inspects task counts, divergence depths, outcome verification, preference schemas, and hidden-label leakage.
 - Rejects malformed input, missing common prefixes, non-action divergences, unverified outcomes, matching outcomes, and branches that never diverge.
 
 “Verified” is an input guarantee: Choicegraph checks the label and preserves its evidence, but does not independently execute the claimed verification. See [the format documentation](docs/FORMATS.md).
@@ -49,6 +50,17 @@ cargo run -- mine \
 ```
 
 For a directory, use `mine --directory DIRECTORY --output FORKS.jsonl`. Direct child `.json` files are loaded in sorted file-name order; other files are ignored. Each task must have exactly two attempts in this pairwise release. Batch output is decision-fork JSONL, and the report lists every file, mining errors, and source paths for each fork. Valid forks are still written when other files fail, and the command exits with code 1 after writing the report.
+
+Inspect the batch dataset and the preference export together:
+
+```sh
+cargo run -- inspect \
+  target/example-forks.jsonl \
+  target/example-pair.jsonl \
+  --output target/example-inspection.json
+```
+
+Inspection exits with code 1 after writing its report if it finds semantically invalid forks, hidden outcome fields, or hidden evidence in the preference export.
 
 ## Library
 

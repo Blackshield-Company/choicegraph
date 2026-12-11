@@ -1,7 +1,7 @@
 use choicegraph::{
     DECISION_FORK_FORMAT, FORMAT_VERSION, FormatError, MineError, Outcome, OutcomeStatus,
     SourcedTrajectory, Step, StepKind, TRAJECTORY_FORMAT, Trajectory, TrajectoryValidationError,
-    common_prefix, decision_forks_jsonl, mine_batch, mine_pair, preference_pair,
+    common_prefix, decision_forks_jsonl, inspect_dataset, mine_batch, mine_pair, preference_pair,
     preference_pair_jsonl,
 };
 
@@ -241,6 +241,46 @@ fn batch_mining_reports_non_pair_task_groups() {
     assert_eq!(batch.errors[0].task_id, "task-1");
     assert_eq!(batch.errors[0].sources, ["only.json"]);
     assert!(batch.errors[0].message.contains("found 1"));
+}
+
+#[test]
+fn inspection_summarizes_quality_and_detects_hidden_labels() {
+    let (success, failure) = contrasting_trajectories();
+    let fork = mine_pair(&success, &failure).expect("decision fork");
+    let valid_preference = serde_json::to_value(preference_pair(&fork).expect("preference pair"))
+        .expect("preference JSON");
+    let mut unverified = fork.clone();
+    unverified.candidates[0].hidden_outcome.verified = false;
+    let mut leaked = valid_preference.clone();
+    leaked["hidden_outcome"] =
+        serde_json::to_value(&fork.candidates[0].hidden_outcome).expect("hidden outcome JSON");
+    leaked["chosen"] =
+        serde_json::Value::String(fork.candidates[0].hidden_outcome.evidence.clone());
+
+    let report = inspect_dataset(&[fork, unverified], &[valid_preference, leaked]);
+
+    assert_eq!(report.forks, 2);
+    assert_eq!(report.valid_forks, 1);
+    assert_eq!(report.invalid_forks, 1);
+    assert_eq!(report.tasks[0].task_id, "task-1");
+    assert_eq!(report.tasks[0].forks, 2);
+    assert_eq!(report.divergence_depths[0].divergence_index, 3);
+    assert_eq!(report.divergence_depths[0].forks, 2);
+    assert_eq!(report.verified_candidates, 3);
+    assert_eq!(report.unverified_candidates, 1);
+    assert_eq!(report.preference_pairs, 2);
+    assert!(
+        report
+            .label_leakage
+            .iter()
+            .any(|issue| issue.contains("hidden label field"))
+    );
+    assert!(
+        report
+            .label_leakage
+            .iter()
+            .any(|issue| issue.contains("hidden evidence"))
+    );
 }
 
 #[test]
