@@ -115,6 +115,14 @@ fn rejects_fewer_than_two_candidates_and_accepts_n_way_forks() {
         .as_array_mut()
         .expect("candidates")
         .push(extra);
+    assert!(matches!(
+        rejection(&three).0,
+        ForkValidationError::VersionCandidateCount {
+            version: 1,
+            count: 3
+        }
+    ));
+    three["version"] = json!(2);
     let loaded = load(&three).expect("three contrasting candidates");
     assert_eq!(loaded.candidates.len(), 3);
     assert!(loaded.candidates.iter().any(|candidate| {

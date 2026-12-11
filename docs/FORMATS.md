@@ -1,6 +1,6 @@
 # Data formats
 
-Choicegraph currently has two versioned JSON document formats and one simple JSONL export. Format identifiers and integer versions are mandatory. Version `1` readers reject unknown fields, malformed enum values, other format identifiers, and other versions.
+Choicegraph currently has two versioned JSON document formats and one simple JSONL export. Format identifiers and integer versions are mandatory. Readers reject unknown fields, malformed enum values, other format identifiers, and unsupported versions. Decision-fork readers accept versions `1` and `2`; other formats currently use version `1`.
 
 All JSON is UTF-8. Decision-fork output is deterministic pretty JSON followed by one newline. Preference output is one compact JSON object followed by one newline. CLI outputs are published atomically by writing and flushing a temporary file in the destination directory before renaming it over the destination.
 
@@ -51,19 +51,19 @@ A trajectory with zero steps passes validation. It is a well-formed record of an
 
 The checked-in [`empty-input-success.json`](../fixtures/trajectories/empty-input-success.json) and [`empty-input-failure.json`](../fixtures/trajectories/empty-input-failure.json) files are complete examples.
 
-## `choicegraph.decision-fork` version 1
+## `choicegraph.decision-fork` versions 1 and 2
 
-A decision fork captures the first meaningful choice where two or more attempts separate.
+A decision fork captures the first meaningful choice where two or more attempts separate. Version `1` contains exactly two candidates. Version `2` contains three or more candidates and is written for N-way mining; readers accept both versions.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `format` | string | Exactly `choicegraph.decision-fork`. |
-| `version` | integer | Exactly `1`. |
+| `version` | integer | `1` for exactly two candidates, or `2` for three or more. |
 | `task_id` | string | Shared task identity. |
 | `fork_id` | string | Exactly `<task_id>@<divergence_index>`, with the index in canonical decimal form (ASCII digits, no sign, no leading zeros). Enforced at load. |
 | `divergence_index` | integer | Zero-based index of the candidate actions in the original aligned trajectories. |
 | `shared_prefix` | array of steps | Exact steps before divergence; its length equals `divergence_index`. |
-| `candidates` | array | At least two candidate records. Accepted in any order; written in canonical order (see below). |
+| `candidates` | array | Exactly two records in version 1; at least three in version 2. Accepted in any order and written in canonical order. |
 
 Each candidate contains `trajectory_id`, `action`, and `hidden_outcome`. `trajectory_id` must not be blank and must be unique within the fork. `action` is the exact content of that trajectory's action at `divergence_index`. `hidden_outcome` retains the complete outcome object (`status`, `verified`, and `evidence`) used to construct preferences.
 
@@ -77,7 +77,8 @@ A decision fork can be well-formed JSON with the right format and version and st
 | --- | --- | --- |
 | 1 | `task_id` is non-empty. | `task_id must not be empty` |
 | 2 | `fork_id` is non-empty. | `fork_id must not be empty` |
-| 3 | `candidates` has at least two records. | `expected at least 2 candidates, found <n>` |
+| 3a | `candidates` has at least two records. | `expected at least 2 candidates, found <n>` |
+| 3b | Version 1 has exactly two candidates; version 2 has at least three. | `decision-fork version <v> cannot contain <n> candidates` |
 | 4 | Each candidate `trajectory_id` is not blank. | `candidate trajectory_id must not be empty or whitespace-only` |
 | 5 | Every candidate has a different `trajectory_id` value. | `candidates share trajectory_id '<id>'` |
 | 6 | `divergence_index` equals the length of `shared_prefix`. | `divergence_index <i> does not equal shared_prefix length <n>` |
@@ -153,7 +154,7 @@ Identical branches, a branch that ends before an action divergence, a missing co
 
 `choicegraph mine --manifest MANIFEST --output FORKS.jsonl` reads a JSON array of trajectory path strings. Relative paths resolve from the manifest's directory. `choicegraph mine --directory DIRECTORY --output FORKS.jsonl` instead reads direct child files whose names end in `.json`; it does not recurse and ignores other files. Inputs are sorted by source path before parsing, trajectories are grouped by exact `task_id`, and each group must contain at least two attempts.
 
-Batch dataset output is UTF-8 decision-fork JSONL: one compact `choicegraph.decision-fork` version 1 object per line, including its hidden outcomes. Lines are sorted by `fork_id`. Exact duplicate forks are emitted once even if their candidates arrived in different orders; conflicting definitions with the same required `fork_id` are rejected rather than silently overwriting one another. Dataset output is not preference JSONL and must not be exposed to evaluated agents.
+Batch dataset output is UTF-8 decision-fork JSONL: one compact `choicegraph.decision-fork` object per line (version 1 for pairs and version 2 for N-way forks), including its hidden outcomes. Lines are sorted by `fork_id`. Exact duplicate forks are emitted once even if their candidates arrived in different orders; conflicting definitions with the same required `fork_id` are rejected rather than silently overwriting one another. Dataset output is not preference JSONL and must not be exposed to evaluated agents.
 
 The report defaults to the output path with its extension replaced by `.report.json`; `--report PATH` selects it explicitly. It is pretty JSON with one trailing newline and this schema:
 

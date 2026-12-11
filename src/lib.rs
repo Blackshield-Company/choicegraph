@@ -6,6 +6,7 @@ use thiserror::Error;
 pub const TRAJECTORY_FORMAT: &str = "choicegraph.trajectory";
 pub const DECISION_FORK_FORMAT: &str = "choicegraph.decision-fork";
 pub const FORMAT_VERSION: u32 = 1;
+pub const DECISION_FORK_NWAY_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -122,7 +123,7 @@ impl DecisionFork {
                 actual: fork.format,
             });
         }
-        if fork.version != FORMAT_VERSION {
+        if !matches!(fork.version, FORMAT_VERSION | DECISION_FORK_NWAY_VERSION) {
             return Err(FormatError::UnsupportedVersion {
                 format: fork.format,
                 version: fork.version,
@@ -165,6 +166,14 @@ impl DecisionFork {
         }
         if self.candidates.len() < 2 {
             return Err(ForkValidationError::CandidateCount {
+                count: self.candidates.len(),
+            });
+        }
+        if (self.version == FORMAT_VERSION && self.candidates.len() != 2)
+            || (self.version == DECISION_FORK_NWAY_VERSION && self.candidates.len() < 3)
+        {
+            return Err(ForkValidationError::VersionCandidateCount {
+                version: self.version,
                 count: self.candidates.len(),
             });
         }
@@ -287,6 +296,8 @@ pub enum ForkValidationError {
     EmptyForkId,
     #[error("expected at least 2 candidates, found {count}")]
     CandidateCount { count: usize },
+    #[error("decision-fork version {version} cannot contain {count} candidates")]
+    VersionCandidateCount { version: u32, count: usize },
     #[error("candidate trajectory_id must not be empty or whitespace-only")]
     EmptyTrajectoryId,
     #[error("candidates share trajectory_id '{trajectory_id}'")]
@@ -479,7 +490,7 @@ pub fn inspect_dataset(
             }
         }
         if fork.format != DECISION_FORK_FORMAT
-            || fork.version != FORMAT_VERSION
+            || !matches!(fork.version, FORMAT_VERSION | DECISION_FORK_NWAY_VERSION)
             || fork.validate().is_err()
         {
             invalid_forks += 1;
@@ -733,7 +744,11 @@ fn mine_all(mut trajectories: Vec<&Trajectory>) -> Result<DecisionFork, MineErro
 
     let mut fork = DecisionFork {
         format: DECISION_FORK_FORMAT.to_owned(),
-        version: FORMAT_VERSION,
+        version: if trajectories.len() == 2 {
+            FORMAT_VERSION
+        } else {
+            DECISION_FORK_NWAY_VERSION
+        },
         task_id: first.task_id.clone(),
         fork_id: String::new(),
         divergence_index,

@@ -183,6 +183,7 @@ fn n_way_mining_is_deterministic_and_exports_every_contrast() {
 
     assert_eq!(forward, reversed);
     assert_eq!(forward.fork_id, "task-1@3");
+    assert_eq!(forward.version, 2);
     assert_eq!(forward.candidates.len(), 3);
     let pairs = preference_pairs(&forward).expect("N-way preference pairs");
     assert_eq!(pairs.len(), 2);
