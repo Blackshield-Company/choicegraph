@@ -7,6 +7,8 @@ pub const TRAJECTORY_FORMAT: &str = "choicegraph.trajectory";
 pub const DECISION_FORK_FORMAT: &str = "choicegraph.decision-fork";
 pub const FORMAT_VERSION: u32 = 1;
 pub const DECISION_FORK_NWAY_VERSION: u32 = 2;
+pub const MAX_CANDIDATES: usize = 64;
+pub const MAX_PREFERENCE_PAIRS: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -169,6 +171,12 @@ impl DecisionFork {
                 count: self.candidates.len(),
             });
         }
+        if self.candidates.len() > MAX_CANDIDATES {
+            return Err(ForkValidationError::TooManyCandidates {
+                count: self.candidates.len(),
+                maximum: MAX_CANDIDATES,
+            });
+        }
         if (self.version == FORMAT_VERSION && self.candidates.len() != 2)
             || (self.version == DECISION_FORK_NWAY_VERSION && self.candidates.len() < 3)
         {
@@ -298,6 +306,8 @@ pub enum ForkValidationError {
     CandidateCount { count: usize },
     #[error("decision-fork version {version} cannot contain {count} candidates")]
     VersionCandidateCount { version: u32, count: usize },
+    #[error("expected at most {maximum} candidates, found {count}")]
+    TooManyCandidates { count: usize, maximum: usize },
     #[error("candidate trajectory_id must not be empty or whitespace-only")]
     EmptyTrajectoryId,
     #[error("candidates share trajectory_id '{trajectory_id}'")]
@@ -367,6 +377,8 @@ pub enum ExportError {
     RequiresVerifiedContrast,
     #[error("cannot export invalid decision fork: {0}")]
     InvalidFork(#[source] ForkValidationError),
+    #[error("preference export would create {count} pairs; maximum is {maximum}")]
+    TooManyPairs { count: usize, maximum: usize },
 }
 
 /// Convert a decision fork into one preference pair.
@@ -406,7 +418,19 @@ pub fn preference_pairs(fork: &DecisionFork) -> Result<Vec<PreferencePair>, Expo
 
     let mut candidates = fork.candidates.iter().collect::<Vec<_>>();
     candidates.sort_by(|left, right| candidate_order_key(left).cmp(&candidate_order_key(right)));
-    let mut pairs = Vec::new();
+    let successes = candidates
+        .iter()
+        .filter(|candidate| candidate.hidden_outcome.status == OutcomeStatus::Success)
+        .count();
+    let failures = candidates.len() - successes;
+    let pair_count = successes.saturating_mul(failures);
+    if pair_count > MAX_PREFERENCE_PAIRS {
+        return Err(ExportError::TooManyPairs {
+            count: pair_count,
+            maximum: MAX_PREFERENCE_PAIRS,
+        });
+    }
+    let mut pairs = Vec::with_capacity(pair_count);
     for chosen in candidates
         .iter()
         .filter(|candidate| candidate.hidden_outcome.status == OutcomeStatus::Success)
@@ -506,11 +530,16 @@ pub fn inspect_dataset(
             ));
         }
         collect_hidden_fields(preference, "$", line, &mut label_leakage);
-        let serialized = serde_json::to_string(preference).expect("JSON value serialization");
-        for fork in forks {
+        let fork = preference
+            .get("fork_id")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|fork_id| forks.iter().find(|fork| fork.fork_id == fork_id));
+        if let Some(fork) = fork {
+            let mut strings = Vec::new();
+            collect_string_leaves(preference, &mut strings);
             for candidate in &fork.candidates {
                 let evidence = &candidate.hidden_outcome.evidence;
-                if !evidence.is_empty() && serialized.contains(evidence) {
+                if !evidence.is_empty() && strings.iter().any(|value| value.contains(evidence)) {
                     label_leakage.push(format!(
                         "preference line {line} contains hidden evidence from fork '{}'",
                         fork.fork_id
@@ -546,6 +575,23 @@ pub fn inspect_dataset(
         unverified_candidates,
         preference_pairs: preferences.len(),
         label_leakage,
+    }
+}
+
+fn collect_string_leaves<'a>(value: &'a serde_json::Value, leaves: &mut Vec<&'a str>) {
+    match value {
+        serde_json::Value::String(value) => leaves.push(value),
+        serde_json::Value::Object(object) => {
+            for child in object.values() {
+                collect_string_leaves(child, leaves);
+            }
+        }
+        serde_json::Value::Array(array) => {
+            for child in array {
+                collect_string_leaves(child, leaves);
+            }
+        }
+        _ => {}
     }
 }
 

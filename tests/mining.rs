@@ -424,6 +424,35 @@ fn inspection_summarizes_quality_and_detects_hidden_labels() {
 }
 
 #[test]
+fn leakage_checks_decoded_strings_only_against_their_own_fork() {
+    let (success, failure) = contrasting_trajectories();
+    let mut fork = mine_pair(&success, &failure).expect("decision fork");
+    let mut other = fork.clone();
+    other.task_id = "task-2".to_owned();
+    other.fork_id = "task-2@3".to_owned();
+    for candidate in &mut fork.candidates {
+        candidate.hidden_outcome.evidence = "private \"quoted\"\nresult".to_owned();
+    }
+    for candidate in &mut other.candidates {
+        candidate.hidden_outcome.evidence = "pass".to_owned();
+    }
+    let mut preference =
+        serde_json::to_value(preference_pair(&fork).expect("preference")).expect("preference JSON");
+    preference["chosen"] = serde_json::json!(fork.candidates[0].hidden_outcome.evidence);
+
+    let leaked = inspect_dataset(&[fork.clone(), other.clone()], &[preference.clone()]);
+    assert_eq!(leaked.label_leakage.len(), 1);
+    assert!(leaked.label_leakage[0].contains("task-1@3"));
+
+    for candidate in &mut fork.candidates {
+        candidate.hidden_outcome.evidence = "own private evidence".to_owned();
+    }
+    preference["chosen"] = serde_json::json!("pass");
+    let clean = inspect_dataset(&[fork, other], &[preference]);
+    assert!(clean.label_leakage.is_empty());
+}
+
+#[test]
 fn trajectory_json_rejects_malformed_and_unsupported_documents() {
     let error = Trajectory::from_json("{ not valid JSON").expect_err("malformed JSON");
     assert!(matches!(error, FormatError::MalformedTrajectory(_)));

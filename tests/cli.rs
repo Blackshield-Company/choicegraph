@@ -389,6 +389,67 @@ fn cli_batch_mines_a_directory_deterministically() {
 }
 
 #[test]
+fn cli_directory_excludes_outputs_and_rejects_report_collisions() {
+    let directory = output_dir("batch-output-exclusion");
+    let input = directory.join("input");
+    fs::create_dir(&input).expect("batch input directory");
+    for fixture in ["empty-input-success.json", "empty-input-failure.json"] {
+        fs::copy(
+            project_root().join("fixtures/trajectories").join(fixture),
+            input.join(fixture),
+        )
+        .expect("copy trajectory");
+    }
+    let dataset = input.join("forks.json");
+    let report = input.join("forks.report.json");
+    let arguments = [
+        "mine",
+        "--directory",
+        input.to_str().expect("UTF-8 input"),
+        "--output",
+        dataset.to_str().expect("UTF-8 output"),
+    ];
+    for run in 0..2 {
+        let output = run_cli(&arguments);
+        assert!(
+            output.status.success(),
+            "run {run} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let report_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&report).expect("report")).expect("report JSON");
+    assert_eq!(report_json["files"].as_array().expect("files").len(), 2);
+
+    let collision = run_cli(&[
+        "mine",
+        "--directory",
+        input.to_str().expect("UTF-8 input"),
+        "--output",
+        dataset.to_str().expect("UTF-8 output"),
+        "--report",
+        dataset.to_str().expect("UTF-8 output"),
+    ]);
+    assert_eq!(collision.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&collision.stderr).contains("must differ"));
+
+    let input_path = input.join("empty-input-success.json");
+    let original = fs::read(&input_path).expect("original input");
+    let collision = run_cli(&[
+        "mine",
+        "--directory",
+        input.to_str().expect("UTF-8 input"),
+        "--output",
+        dataset.to_str().expect("UTF-8 output"),
+        "--report",
+        input_path.to_str().expect("UTF-8 input file"),
+    ]);
+    assert_eq!(collision.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&collision.stderr).contains("must not overwrite input"));
+    assert_eq!(fs::read(&input_path).expect("preserved input"), original);
+}
+
+#[test]
 fn cli_mines_and_exports_an_n_way_fork() {
     let directory = output_dir("n-way");
     let input = directory.join("input");

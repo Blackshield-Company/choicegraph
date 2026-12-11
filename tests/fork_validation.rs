@@ -1,7 +1,7 @@
 use choicegraph::{
     DecisionFork, ExportError, FORMAT_VERSION, ForkValidationError, FormatError, MineError,
     Outcome, OutcomeStatus, Step, StepKind, TRAJECTORY_FORMAT, Trajectory,
-    TrajectoryValidationError, mine_pair, preference_pair, preference_pair_jsonl,
+    TrajectoryValidationError, mine_pair, preference_pair, preference_pair_jsonl, preference_pairs,
 };
 use serde_json::{Value, json};
 
@@ -39,6 +39,23 @@ fn valid_fork() -> Value {
             }
         ]
     })
+}
+
+fn with_candidate_count(count: usize) -> Value {
+    let mut fork = valid_fork();
+    let templates = fork["candidates"].as_array().expect("candidates").clone();
+    fork["candidates"] = (0..count)
+        .map(|index| {
+            let mut candidate = templates[index % 2].clone();
+            candidate["trajectory_id"] = json!(format!("candidate-{index:03}"));
+            candidate["action"] = json!(format!("action-{index:03}"));
+            candidate
+        })
+        .collect();
+    if count > 2 {
+        fork["version"] = json!(2);
+    }
+    fork
 }
 
 fn load(fork: &Value) -> Result<DecisionFork, FormatError> {
@@ -129,6 +146,27 @@ fn rejects_fewer_than_two_candidates_and_accepts_n_way_forks() {
         candidate.trajectory_id == "third-attempt"
             && candidate.hidden_outcome.status == OutcomeStatus::Failure
     }));
+}
+
+#[test]
+fn caps_candidate_count_and_preference_pair_expansion() {
+    let too_many = with_candidate_count(65);
+    assert_eq!(
+        rejection(&too_many).0,
+        ForkValidationError::TooManyCandidates {
+            count: 65,
+            maximum: 64
+        }
+    );
+
+    let expansion = with_candidate_count(64);
+    assert!(matches!(
+        preference_pairs(&unchecked(&expansion)),
+        Err(ExportError::TooManyPairs {
+            count: 1024,
+            maximum: 256
+        })
+    ));
 }
 
 #[test]

@@ -63,7 +63,7 @@ A decision fork captures the first meaningful choice where two or more attempts 
 | `fork_id` | string | Exactly `<task_id>@<divergence_index>`, with the index in canonical decimal form (ASCII digits, no sign, no leading zeros). Enforced at load. |
 | `divergence_index` | integer | Zero-based index of the candidate actions in the original aligned trajectories. |
 | `shared_prefix` | array of steps | Exact steps before divergence; its length equals `divergence_index`. |
-| `candidates` | array | Exactly two records in version 1; at least three in version 2. Accepted in any order and written in canonical order. |
+| `candidates` | array | Exactly two records in version 1; three through 64 in version 2. Accepted in any order and written in canonical order. |
 
 Each candidate contains `trajectory_id`, `action`, and `hidden_outcome`. `trajectory_id` must not be blank and must be unique within the fork. `action` is the exact content of that trajectory's action at `divergence_index`. `hidden_outcome` retains the complete outcome object (`status`, `verified`, and `evidence`) used to construct preferences.
 
@@ -78,7 +78,8 @@ A decision fork can be well-formed JSON with the right format and version and st
 | 1 | `task_id` is non-empty. | `task_id must not be empty` |
 | 2 | `fork_id` is non-empty. | `fork_id must not be empty` |
 | 3a | `candidates` has at least two records. | `expected at least 2 candidates, found <n>` |
-| 3b | Version 1 has exactly two candidates; version 2 has at least three. | `decision-fork version <v> cannot contain <n> candidates` |
+| 3b | `candidates` has at most 64 records. | `expected at most 64 candidates, found <n>` |
+| 3c | Version 1 has exactly two candidates; version 2 has at least three. | `decision-fork version <v> cannot contain <n> candidates` |
 | 4 | Each candidate `trajectory_id` is not blank. | `candidate trajectory_id must not be empty or whitespace-only` |
 | 5 | Every candidate has a different `trajectory_id` value. | `candidates share trajectory_id '<id>'` |
 | 6 | `divergence_index` equals the length of `shared_prefix`. | `divergence_index <i> does not equal shared_prefix length <n>` |
@@ -131,7 +132,7 @@ The actual export contains all three complete shared-prefix steps; the abbreviat
 | `chosen` | string | Action from the verified successful attempt. |
 | `rejected` | string | Action from the verified failed attempt. |
 
-Before export, every candidate must be verified and the fork must contain at least one success and one failure; otherwise export fails with `preference export requires verified success and failure candidates`. For an N-way fork, export emits the Cartesian product of all successful and failed actions, with successes and then failures visited in canonical candidate order. The library's `preference_pair` helper accepts only forks producing exactly one pair, while `preference_pairs` implements the general behavior. A fork that passes the contrast check but breaks any other semantic validation rule fails with `cannot export invalid decision fork: <reason>`. Forks loaded from files have already been validated, so the CLI reports these problems at load time with the `invalid decision fork:` messages above.
+Before export, every candidate must be verified and the fork must contain at least one success and one failure; otherwise export fails with `preference export requires verified success and failure candidates`. For an N-way fork, export emits the Cartesian product of all successful and failed actions, with successes and then failures visited in canonical candidate order. Expansion is capped at 256 pairs; larger products fail before allocation. The library's `preference_pair` helper accepts only forks producing exactly one pair, while `preference_pairs` implements the general behavior. A fork that passes the contrast check but breaks any other semantic validation rule fails with `cannot export invalid decision fork: <reason>`. Forks loaded from files have already been validated, so the CLI reports these problems at load time with the `invalid decision fork:` messages above.
 
 The export intentionally has no candidate outcome objects or evidence labels. It is a minimal local data interchange format, not a claim of compatibility with a particular trainer.
 
@@ -152,7 +153,7 @@ Identical branches, a branch that ends before an action divergence, a missing co
 
 ## Batch manifests, datasets, and validation reports
 
-`choicegraph mine --manifest MANIFEST --output FORKS.jsonl` reads a JSON array of trajectory path strings. Relative paths resolve from the manifest's directory. `choicegraph mine --directory DIRECTORY --output FORKS.jsonl` instead reads direct child files whose names end in `.json`; it does not recurse and ignores other files. Inputs are sorted by source path before parsing, trajectories are grouped by exact `task_id`, and each group must contain at least two attempts.
+`choicegraph mine --manifest MANIFEST --output FORKS.jsonl` reads a JSON array of trajectory path strings. Relative paths resolve from the manifest's directory. `choicegraph mine --directory DIRECTORY --output FORKS.jsonl` instead reads direct child files whose names end in `.json`; it does not recurse and ignores other files. The output and report paths are excluded from directory inputs, so rerunning with the default report inside the input directory is safe. `--report` must differ from `--output` and must not name any selected input. Inputs are sorted by source path before parsing, trajectories are grouped by exact `task_id`, and each group must contain at least two attempts.
 
 Batch dataset output is UTF-8 decision-fork JSONL: one compact `choicegraph.decision-fork` object per line (version 1 for pairs and version 2 for N-way forks), including its hidden outcomes. Lines are sorted by `fork_id`. Exact duplicate forks are emitted once even if their candidates arrived in different orders; conflicting definitions with the same required `fork_id` are rejected rather than silently overwriting one another. Dataset output is not preference JSONL and must not be exposed to evaluated agents.
 
@@ -177,7 +178,7 @@ Read and parse failures do not prevent other files from being mined. The dataset
 
 The report contains total, valid, and invalid `forks`; per-task `tasks` counts; `divergence_depths` counts sorted by index; `verified_candidates` and `unverified_candidates`; the number of `preference_pairs`; and sorted `label_leakage` issues. Format/version mismatches and semantic-validation failures count as invalid forks. Structural JSON or JSONL errors instead identify the file and line and prevent inspection.
 
-Every preference line must deserialize as the exact preference-pair schema. The leakage check also rejects `candidates`, `hidden_outcome`, `outcome`, `evidence`, `verified`, or `status` object keys at any nesting depth and searches for every non-empty hidden evidence string in the serialized preference. Natural-language occurrences of words such as “success” are not treated as labels by themselves. Invalid forks or leakage issues are recorded in the atomically written report and produce exit code 1; a clean report exits successfully.
+Every preference line must deserialize as the exact preference-pair schema. The leakage check also rejects `candidates`, `hidden_outcome`, `outcome`, `evidence`, `verified`, or `status` object keys at any nesting depth and searches decoded JSON string leaves for non-empty hidden evidence from the fork whose `fork_id` matches that preference. Evidence belonging only to other forks is not considered, and quotes or newlines do not evade detection through JSON escaping. Natural-language occurrences of words such as “success” are not treated as labels by themselves. Invalid forks or leakage issues are recorded in the atomically written report and produce exit code 1; a clean report exits successfully.
 
 ## ATIF status
 

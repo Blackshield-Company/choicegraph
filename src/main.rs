@@ -108,6 +108,8 @@ enum CliError {
     },
     #[error("batch validation found {count} error(s); see '{report}'")]
     BatchValidation { count: usize, report: PathBuf },
+    #[error("{0}")]
+    InvalidPath(String),
     #[error("could not parse '{path}' at JSONL line {line}: {source}")]
     Jsonl {
         path: PathBuf,
@@ -126,6 +128,17 @@ fn read_text(path: &Path) -> Result<String, CliError> {
         path: path.to_owned(),
         source,
     })
+}
+
+fn comparable_path(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(path)
+    };
+    fs::canonicalize(&absolute).unwrap_or(absolute)
 }
 
 fn read_jsonl<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, CliError> {
@@ -196,6 +209,15 @@ fn run_batch_mine(
     output: PathBuf,
     report: Option<PathBuf>,
 ) -> Result<String, CliError> {
+    let report_explicit = report.is_some();
+    let report_path = report.unwrap_or_else(|| output.with_extension("report.json"));
+    let output_key = comparable_path(&output);
+    let report_key = comparable_path(&report_path);
+    if output_key == report_key {
+        return Err(CliError::InvalidPath(
+            "--report must differ from --output".to_owned(),
+        ));
+    }
     let mut inputs = if let Some(directory) = directory {
         let entries = fs::read_dir(&directory).map_err(|source| CliError::Read {
             path: directory.clone(),
@@ -232,6 +254,19 @@ fn run_batch_mine(
     } else {
         Vec::new()
     };
+    if let Some((path, _)) = inputs
+        .iter()
+        .find(|(path, _)| report_explicit && comparable_path(path) == report_key)
+    {
+        return Err(CliError::InvalidPath(format!(
+            "--report must not overwrite input '{}'",
+            path.display()
+        )));
+    }
+    inputs.retain(|(path, _)| {
+        let path = comparable_path(path);
+        path != output_key && path != report_key
+    });
     inputs.sort_by(|left, right| left.1.cmp(&right.1));
 
     let mut trajectories = Vec::new();
@@ -273,7 +308,6 @@ fn run_batch_mine(
     let file_errors = files.iter().filter(|file| !file.valid).count();
     let error_count = file_errors + batch.errors.len();
     let jsonl = decision_forks_jsonl(&batch.forks)?;
-    let report_path = report.unwrap_or_else(|| output.with_extension("report.json"));
     let report_json = {
         let validation = ValidationReport {
             format: "choicegraph.validation-report",
