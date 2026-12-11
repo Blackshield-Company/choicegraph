@@ -1,0 +1,11 @@
+# Changelog
+
+## Unreleased
+
+- Add decision-fork version 2 for N-way forks while retaining version 1 for pairwise forks.
+- Preserve minable batch forks through deterministic pairwise fallback and report skipped attempts.
+- Scope evidence-leakage checks to decoded strings and the preference's own fork.
+- Exclude generated files from directory inputs and reject report path collisions.
+- Limit forks to 64 candidates and preference exports to 256 pairs.
+- Preserve permissions during replacement writes and write batch reports before dataset publication.
+- Add a dedicated pairwise-export error, skip blank JSONL lines, and mark `MineError` non-exhaustive.

@@ -199,7 +199,7 @@ fn n_way_mining_is_deterministic_and_exports_every_contrast() {
     );
     assert!(matches!(
         preference_pair(&forward),
-        Err(ExportError::RequiresVerifiedContrast)
+        Err(ExportError::RequiresPairwiseFork { count: 3 })
     ));
 
     let sourced = |source: &str, trajectory: Trajectory| SourcedTrajectory {

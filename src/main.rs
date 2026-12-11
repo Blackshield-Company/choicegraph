@@ -145,6 +145,7 @@ fn read_jsonl<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, CliError> {
     let text = read_text(path)?;
     text.lines()
         .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
         .map(|(index, line)| {
             serde_json::from_str(line).map_err(|source| CliError::Jsonl {
                 path: path.to_owned(),
@@ -166,11 +167,17 @@ fn write_text(path: &Path, contents: String) -> Result<(), CliError> {
 }
 
 fn write_text_with_temp(path: &Path, contents: String, temp_path: &Path) -> Result<(), CliError> {
+    let permissions = fs::metadata(path)
+        .ok()
+        .map(|metadata| metadata.permissions());
     let result = (|| -> io::Result<()> {
         let mut temp = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(temp_path)?;
+        if let Some(permissions) = permissions {
+            fs::set_permissions(temp_path, permissions)?;
+        }
         temp.write_all(contents.as_bytes())?;
         temp.sync_all()?;
         drop(temp);
@@ -307,7 +314,6 @@ fn run_batch_mine(
     }
     let file_errors = files.iter().filter(|file| !file.valid).count();
     let error_count = file_errors + batch.errors.len();
-    let jsonl = decision_forks_jsonl(&batch.forks)?;
     let report_json = {
         let validation = ValidationReport {
             format: "choicegraph.validation-report",
@@ -321,8 +327,9 @@ fn run_batch_mine(
         json.push('\n');
         json
     };
-    write_text(&output, jsonl)?;
     write_text(&report_path, report_json)?;
+    let jsonl = decision_forks_jsonl(&batch.forks)?;
+    write_text(&output, jsonl)?;
     if error_count > 0 {
         return Err(CliError::BatchValidation {
             count: error_count,
@@ -434,6 +441,24 @@ mod tests {
             "new contents\n"
         );
         assert!(!temp.exists());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            fs::set_permissions(&output, fs::Permissions::from_mode(0o640))
+                .expect("set existing permissions");
+            write_text_with_temp(&output, "newer contents\n".to_owned(), &temp)
+                .expect("replace with preserved permissions");
+            assert_eq!(
+                fs::metadata(&output)
+                    .expect("output metadata")
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o640
+            );
+        }
     }
 
     #[test]
@@ -451,5 +476,17 @@ mod tests {
             fs::read_to_string(&output).expect("preserved dataset"),
             "original\n"
         );
+    }
+
+    #[test]
+    fn jsonl_reader_skips_blank_lines() {
+        let directory = test_dir("blank-jsonl");
+        let input = directory.join("input.jsonl");
+        fs::write(&input, "\n{}\n  \t\n{\"ok\":true}\n").expect("JSONL with blanks");
+
+        let values: Vec<serde_json::Value> = read_jsonl(&input).expect("read JSONL");
+
+        assert_eq!(values.len(), 2);
+        assert_eq!(values[1]["ok"], true);
     }
 }

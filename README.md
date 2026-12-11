@@ -16,7 +16,7 @@ Choicegraph is an experimental, local-only Rust CLI and library for mining **ver
 - Exports preference-pair JSONL with successful `chosen` and failed `rejected` actions; N-way forks emit every success/failure combination (up to 256 pairs from at most 64 candidates) and omit outcome labels.
 - Produces deterministic output regardless of trajectory argument order.
 - Batch-mines directory or JSON-manifest inputs grouped by `task_id`, with stable source references and per-file validation reports.
-- Deduplicates identical forks and rejects conflicting definitions that reuse a `fork_id`; all dataset writes are atomic.
+- Deduplicates identical forks and rejects conflicting definitions that reuse a `fork_id`; dataset replacement uses an atomic rename after flushing a temporary file.
 - Inspects task counts, divergence depths, outcome verification, preference schemas, and hidden-label leakage.
 - Rejects malformed input, missing common prefixes, non-action divergences, unverified outcomes, matching outcomes, and branches that never diverge.
 

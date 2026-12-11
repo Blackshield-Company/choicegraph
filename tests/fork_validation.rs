@@ -170,6 +170,34 @@ fn caps_candidate_count_and_preference_pair_expansion() {
 }
 
 #[test]
+fn rejects_non_adjacent_duplicate_actions_in_three_way_forks() {
+    let mut fork = with_candidate_count(3);
+    fork["candidates"][0]["action"] = json!("A");
+    fork["candidates"][1]["action"] = json!("B");
+    fork["candidates"][2]["action"] = json!("A");
+
+    assert_eq!(
+        rejection(&fork).0,
+        ForkValidationError::IdenticalCandidateActions
+    );
+}
+
+#[test]
+fn permuted_three_way_forks_serialize_to_identical_bytes() {
+    let original = with_candidate_count(3);
+    let mut permuted = original.clone();
+    let candidates = permuted["candidates"].as_array_mut().expect("candidates");
+    candidates.rotate_left(1);
+
+    let original = load(&original).expect("original three-way fork");
+    let permuted = load(&permuted).expect("permuted three-way fork");
+    assert_eq!(
+        serde_json::to_vec_pretty(&original).expect("original bytes"),
+        serde_json::to_vec_pretty(&permuted).expect("permuted bytes")
+    );
+}
+
+#[test]
 fn rejects_candidates_with_the_same_trajectory_id() {
     let mut fork = valid_fork();
     fork["candidates"][1]["trajectory_id"] = json!("failed-attempt");

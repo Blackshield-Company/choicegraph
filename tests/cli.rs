@@ -450,6 +450,69 @@ fn cli_directory_excludes_outputs_and_rejects_report_collisions() {
 }
 
 #[test]
+fn cli_empty_directory_is_an_error() {
+    let directory = output_dir("empty-directory");
+    let input = directory.join("input");
+    fs::create_dir(&input).expect("empty input directory");
+    let dataset = directory.join("forks.jsonl");
+    let report = directory.join("report.json");
+
+    let output = run_cli(&[
+        "mine",
+        "--directory",
+        input.to_str().expect("UTF-8 input"),
+        "--output",
+        dataset.to_str().expect("UTF-8 output"),
+        "--report",
+        report.to_str().expect("UTF-8 report"),
+    ]);
+
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(report).expect("error report"))
+            .expect("report JSON");
+    assert_eq!(
+        report["errors"][0]["message"],
+        "no trajectory JSON files were supplied"
+    );
+}
+
+#[test]
+fn cli_writes_batch_report_when_dataset_publication_fails() {
+    let directory = output_dir("dataset-write-failure");
+    let input = directory.join("input");
+    fs::create_dir(&input).expect("batch input directory");
+    for fixture in ["empty-input-success.json", "empty-input-failure.json"] {
+        fs::copy(
+            project_root().join("fixtures/trajectories").join(fixture),
+            input.join(fixture),
+        )
+        .expect("copy trajectory");
+    }
+    let dataset = directory.join("dataset.jsonl");
+    fs::create_dir(&dataset).expect("block dataset publication");
+    let report = directory.join("report.json");
+
+    let output = run_cli(&[
+        "mine",
+        "--directory",
+        input.to_str().expect("UTF-8 input"),
+        "--output",
+        dataset.to_str().expect("UTF-8 output"),
+        "--report",
+        report.to_str().expect("UTF-8 report"),
+    ]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("could not write"));
+    let report: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(report).expect("report despite write failure"))
+            .expect("report JSON");
+    assert_eq!(report["files"].as_array().expect("files").len(), 2);
+    assert_eq!(report["forks"].as_array().expect("forks").len(), 1);
+}
+
+#[test]
 fn cli_mines_and_exports_an_n_way_fork() {
     let directory = output_dir("n-way");
     let input = directory.join("input");

@@ -375,6 +375,8 @@ pub struct PreferencePair {
 pub enum ExportError {
     #[error("preference export requires verified success and failure candidates")]
     RequiresVerifiedContrast,
+    #[error("preference_pair requires exactly two candidates; found {count}")]
+    RequiresPairwiseFork { count: usize },
     #[error("cannot export invalid decision fork: {0}")]
     InvalidFork(#[source] ForkValidationError),
     #[error("preference export would create {count} pairs; maximum is {maximum}")]
@@ -387,6 +389,11 @@ pub enum ExportError {
 /// [`ExportError::RequiresVerifiedContrast`]; any other semantic violation
 /// is reported as [`ExportError::InvalidFork`].
 pub fn preference_pair(fork: &DecisionFork) -> Result<PreferencePair, ExportError> {
+    if fork.candidates.len() > 2 {
+        return Err(ExportError::RequiresPairwiseFork {
+            count: fork.candidates.len(),
+        });
+    }
     let pairs = preference_pairs(fork)?;
     if pairs.len() != 1 {
         return Err(ExportError::RequiresVerifiedContrast);
@@ -686,6 +693,7 @@ pub struct BatchMining {
 }
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum MineError {
     #[error("expected at least 2 trajectories, found {count}")]
     NotEnoughTrajectories { count: usize },
