@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add bounded generic JSONL trajectory conversion with canonical native output, per-line loss reports, duplicate rejection, and partial-valid-output reporting; no external log compatibility is claimed.
+
 - Add opt-in chat/DPO-style JSONL and flat CSV exports, golden fixtures, and sorted, deduplicated multi-fork dataset export with `--dataset`; the default preference-pair CLI remains compatible.
 
 - Synchronize temporary files and parent directories during publication, reject symlink destinations, and constrain temporary files to the destination directory; report and dataset publication remain separate operations.

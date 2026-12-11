@@ -13,11 +13,12 @@ Choicegraph is an experimental scaffold. The roadmap prioritizes trustworthy dat
 
 ## Next: ingestion and verification
 
+- [x] Add a bounded generic JSONL-to-native trajectory converter with deterministic output and explicit per-line loss reporting.
 - Define an OpenShield ingestion adapter outside the core miner, with explicit field mappings and loss reporting.
 - Add AgentBench-backed outcome verification so `verified` and `evidence` come from reproducible benchmark results.
 - [x] Add batch directory/manifest mining, stable source references, and validation reports.
 - [x] Add fork deduplication without replacing the required task/divergence fork IDs.
-- [x] Publish dataset outputs atomically with temporary-file-then-rename writes.
+- [x] Publish each dataset output by synchronized temporary-file-then-rename writes, reject symlink destinations, and document that report/dataset pairs are not multi-file atomic.
 - [x] Add dataset inspection, quality summaries, and label-leakage checks.
 
 ## Then: richer forks

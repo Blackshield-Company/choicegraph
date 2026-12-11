@@ -194,6 +194,33 @@ If mining an entire task group fails, batch mining tries trajectory pairs in det
 
 Read and parse failures do not prevent other files from being mined. The report is written before dataset serialization and publication, so it remains available if the dataset step fails. Both files use the temporary-file/rename procedure above even when validation fails; the CLI then exits with code 1. Task-level failures, including non-pair groups and duplicate candidates, are reported without emitting a fork for that task.
 
+## Generic JSONL conversion
+
+`choicegraph convert GENERIC.jsonl --output TRAJECTORIES.jsonl --report REPORT.json` converts a deliberately small generic log shape into native `choicegraph.trajectory` version 1 JSONL. This is only a field mapping for the shape below; it does not claim compatibility with any external producer, vendor, or agent-log format.
+
+Each non-blank input line must be exactly this object shape, with no `format` or `version` field and no unknown fields:
+
+```json
+{"task_id":"task-1","trajectory_id":"attempt-1","steps":[{"kind":"observation","content":"Exact text"}],"outcome":{"status":"success","verified":true,"evidence":"Producer-supplied evidence"}}
+```
+
+`task_id` must be non-blank. `trajectory_id` and every step's content must satisfy native trajectory validation, including non-blank content after any potential divergence. `steps` may be empty. `outcome.status` is exactly `success` or `failure`; `verified` and `evidence` are preserved exactly. Conversion does not independently verify outcomes or evidence. A duplicate `(task_id, trajectory_id)` is rejected at its later line rather than silently overwriting the first record.
+
+The converter reads at most 16 MiB plus one byte and then applies these limits:
+
+| Input | Limit | Exceeding the limit |
+| --- | --- | --- |
+| Complete UTF-8 input | 16 MiB | Fatal error; neither output is written. |
+| Non-blank records | 10,000 | Fatal error; neither output is written. |
+| One JSONL record | 2 MiB | That line is rejected and reported. |
+| Steps per record | 4,096 | That line is rejected and reported. |
+| `task_id` or `trajectory_id` | 4,096 bytes | That line is rejected and reported. |
+| Step `content` or outcome `evidence` | 1 MiB | That line is rejected and reported. |
+
+Malformed JSON, invalid UTF-8, missing or unknown fields, invalid enum values, blank required content, duplicates, and per-record limit violations are never silently discarded or repaired. Invalid UTF-8 is fatal. Other record errors produce a `choicegraph.conversion-report` version 1 issue with the one-based input `line` and a deterministic `message`; the report does not copy the rejected record's contents. Blank lines do not count as records. The report contains `format`, `version`, total non-blank `records`, successfully `converted`, and the line-ordered `issues` array.
+
+Successfully converted records gain `format: "choicegraph.trajectory"` and `version: 1`. They are sorted by `(task_id, trajectory_id)` and serialized as one compact native JSON object per line, so record permutations produce identical output and an identical empty issue list. Valid records are still emitted when others fail; the CLI then exits with code 1 after writing both files. The report is published first and survives output publication failure, but report and output publication are separate renames rather than one multi-file transaction. Input, output, and report paths must be distinct. If `--report` is omitted, the output extension is replaced with `.conversion-report.json`. The checked-in [`minimal.jsonl`](../fixtures/logs/minimal.jsonl) is a complete two-record input. Native output retains outcome labels and evidence and must not be treated as a leakage-safe training export.
+
 ## Dataset inspection reports
 
 `choicegraph inspect FORKS.jsonl PAIRS.jsonl --output REPORT.json` reads decision-fork JSONL and preference-pair JSONL without treating the hidden fork outcomes as exportable fields. It writes `choicegraph.inspection-report` version 1 as deterministic pretty JSON with one trailing newline.

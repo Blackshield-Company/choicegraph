@@ -1,15 +1,16 @@
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
     sync::atomic::{AtomicU64, Ordering},
 };
 
 use choicegraph::{
-    BatchError, DatasetError, DecisionFork, ExportError, ForkSources, FormatError, MineError,
-    SourcedTrajectory, Trajectory, decision_forks_jsonl, dedup_forks, inspect_dataset, mine_batch,
-    mine_pair, preference_chat_jsonl, preference_pairs, preference_pairs_csv,
+    BatchError, ConversionError, DatasetError, DecisionFork, ExportError, ForkSources, FormatError,
+    MAX_GENERIC_LOG_BYTES, MineError, SourcedTrajectory, Trajectory, convert_generic_jsonl,
+    decision_forks_jsonl, dedup_forks, inspect_dataset, mine_batch, mine_pair,
+    native_trajectories_jsonl, preference_chat_jsonl, preference_pairs, preference_pairs_csv,
     preference_pairs_jsonl,
 };
 use clap::{Parser, Subcommand, ValueEnum};
@@ -79,6 +80,15 @@ enum Command {
         #[arg(short, long, value_name = "PATH")]
         output: PathBuf,
     },
+    /// Convert bounded generic JSONL logs into native trajectory JSONL.
+    Convert {
+        #[arg(value_name = "GENERIC_JSONL")]
+        input: PathBuf,
+        #[arg(short, long, value_name = "PATH")]
+        output: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        report: Option<PathBuf>,
+    },
     /// Inspect a decision-fork dataset and its preference export.
     Inspect {
         #[arg(value_name = "DECISION_FORKS_JSONL")]
@@ -112,6 +122,10 @@ enum CliError {
     Export(#[from] ExportError),
     #[error(transparent)]
     Dataset(#[from] DatasetError),
+    #[error(transparent)]
+    Conversion(#[from] ConversionError),
+    #[error("conversion rejected {count} record(s); see '{report}'")]
+    ConversionValidation { count: usize, report: PathBuf },
     #[error("could not parse manifest '{path}': {source}")]
     Manifest {
         path: PathBuf,
@@ -140,6 +154,21 @@ fn read_text(path: &Path) -> Result<String, CliError> {
         path: path.to_owned(),
         source,
     })
+}
+
+fn read_bounded(path: &Path, maximum: usize) -> Result<Vec<u8>, CliError> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| {
+            file.take(maximum as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map(|_| ())
+        })
+        .map_err(|source| CliError::Read {
+            path: path.to_owned(),
+            source,
+        })?;
+    Ok(bytes)
 }
 
 fn comparable_path(path: &Path) -> PathBuf {
@@ -405,6 +434,43 @@ fn run_batch_mine(
     ))
 }
 
+fn run_convert(
+    input: PathBuf,
+    output: PathBuf,
+    report: Option<PathBuf>,
+) -> Result<String, CliError> {
+    let report_path = report.unwrap_or_else(|| output.with_extension("conversion-report.json"));
+    let input_key = comparable_path(&input);
+    let output_key = comparable_path(&output);
+    let report_key = comparable_path(&report_path);
+    if output_key == report_key || input_key == output_key || input_key == report_key {
+        return Err(CliError::InvalidPath(
+            "convert input, output, and report must be distinct paths".to_owned(),
+        ));
+    }
+    let bytes = read_bounded(&input, MAX_GENERIC_LOG_BYTES)?;
+    let conversion = convert_generic_jsonl(&bytes)?;
+    let issue_count = conversion.report.issues.len();
+    let converted = conversion.report.converted;
+    let records = conversion.report.records;
+    let mut report_json = serde_json::to_string_pretty(&conversion.report)?;
+    report_json.push('\n');
+    write_text(&report_path, report_json)?;
+    let jsonl = native_trajectories_jsonl(&conversion.trajectories)?;
+    write_text(&output, jsonl)?;
+    if issue_count > 0 {
+        return Err(CliError::ConversionValidation {
+            count: issue_count,
+            report: report_path,
+        });
+    }
+    Ok(format!(
+        "converted {converted} of {records} record(s) to {} and wrote loss report to {}",
+        output.display(),
+        report_path.display()
+    ))
+}
+
 fn run(cli: Cli) -> Result<String, CliError> {
     match cli.command {
         Command::Mine {
@@ -455,6 +521,11 @@ fn run(cli: Cli) -> Result<String, CliError> {
                 output.display()
             ))
         }
+        Command::Convert {
+            input,
+            output,
+            report,
+        } => run_convert(input, output, report),
         Command::Inspect {
             dataset,
             preferences,

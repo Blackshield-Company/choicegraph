@@ -1,5 +1,14 @@
 use std::collections::BTreeMap;
 
+mod convert;
+
+pub use convert::{
+    Conversion, ConversionError, ConversionIssue, ConversionReport, MAX_GENERIC_LOG_BYTES,
+    MAX_GENERIC_LOG_ID_BYTES, MAX_GENERIC_LOG_LINE_BYTES, MAX_GENERIC_LOG_RECORDS,
+    MAX_GENERIC_LOG_STEPS, MAX_GENERIC_LOG_TEXT_BYTES, convert_generic_jsonl,
+    native_trajectories_jsonl,
+};
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
