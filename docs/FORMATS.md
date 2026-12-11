@@ -1,6 +1,6 @@
 # Data formats
 
-Choicegraph currently has two versioned JSON document formats and one simple JSONL export. Format identifiers and integer versions are mandatory. Readers reject unknown fields, malformed enum values, other format identifiers, and unsupported versions. Decision-fork readers accept versions `1` and `2`; other formats currently use version `1`.
+Choicegraph currently has two versioned JSON document formats, two training-export JSONL shapes, and a flat CSV summary. Format identifiers and integer versions are mandatory in native documents. Native readers reject unknown fields, malformed enum values, other format identifiers, and unsupported versions. Decision-fork readers accept versions `1` and `2`; other native formats currently use version `1`.
 
 All JSON is UTF-8. Decision-fork output is deterministic pretty JSON followed by one newline. Preference output is one compact JSON object followed by one newline. CLI replacement writes flush and `fsync` a newly created temporary file in the destination directory, rename it over the destination, and then `fsync` the parent directory on Unix. The rename is atomic on the local filesystem and preserves existing destination permissions. Existing symlink destinations are rejected rather than followed or replaced, and temporary paths cannot name another directory. A failure before rename preserves the old destination; a directory-synchronization failure can be reported after the new destination is visible. These guarantees do not make a batch report and dataset one atomic transaction: the report is published first and deliberately remains available if dataset publication fails. Readers can observe the new report with the old dataset, and a crash between renames can leave that state.
 
@@ -135,6 +135,28 @@ The actual export contains all three complete shared-prefix steps; the abbreviat
 Before export, every candidate must be verified and the fork must contain at least one success and one failure; otherwise export fails with `preference export requires verified success and failure candidates`. For an N-way fork, export emits the Cartesian product of all successful and failed actions, with successes and then failures visited in canonical candidate order. Expansion is capped at 256 pairs; larger products fail before allocation. The library's `preference_pair` helper accepts only two-candidate forks and reports `RequiresPairwiseFork` for N-way inputs, while `preference_pairs` implements the general behavior. A fork that passes the contrast check but breaks any other semantic validation rule fails with `cannot export invalid decision fork: <reason>`. Forks loaded from files have already been validated, so the CLI reports these problems at load time with the `invalid decision fork:` messages above.
 
 The export intentionally has no candidate outcome objects or evidence labels. It is a minimal local data interchange format, not a claim of compatibility with a particular trainer.
+
+## Chat/DPO-style JSONL
+
+`choicegraph export INPUT --format chat --output OUTPUT` converts the same ordered preference pairs to one compact JSON object per line. This is a documented local chat shape, not a compatibility claim for any external trainer or vendor schema.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `task_id` | string | Source task identity. |
+| `fork_id` | string | Source fork identity. |
+| `prompt` | array of messages | Every shared-prefix step in order. An observation becomes `{"role":"user","content":"..."}` and an action becomes `{"role":"assistant","content":"..."}`. |
+| `chosen` | message | `{"role":"assistant","content":"..."}` containing the successful action. |
+| `rejected` | message | `{"role":"assistant","content":"..."}` containing the failed action. |
+
+No other fields are emitted. In particular, candidate trajectory IDs, outcomes, verification flags, statuses, and evidence are absent. See [`empty-input-chat.jsonl`](../fixtures/exports/empty-input-chat.jsonl) for the byte-exact golden example.
+
+## Flat preference CSV
+
+`choicegraph export INPUT --format csv --output OUTPUT` writes the header `task_id,fork_id,chosen,rejected` and one row per preference pair in the same order as both JSONL formats. Every data field is enclosed in double quotes; embedded double quotes are doubled, and commas, CR, LF, and Unicode content remain inside the quoted field. The file ends in a newline. With no pairs, only the header is written. The CSV is a flat summary and does not contain `shared_prefix`, candidate IDs, hidden outcomes, or evidence. See [`empty-input-summary.csv`](../fixtures/exports/empty-input-summary.csv). CSV quoting preserves data but does not neutralize formulas if untrusted values are opened in spreadsheet software.
+
+## Multi-fork export and ordering
+
+`choicegraph export --dataset FORKS.jsonl ...` accepts decision-fork JSONL instead of one fork JSON document. Blank lines are skipped. Forks are semantically validated, candidates are canonicalized, exact duplicate forks are removed, and conflicting forks with the same required `fork_id` are rejected. Forks are processed in ascending `fork_id` byte order regardless of input line order. Within each fork, successful candidates and then failed candidates use canonical candidate order, producing the Cartesian product described above. All three `--format` values (`pairs`, `chat`, and `csv`) use this same pair order. Omitting `--dataset` and `--format` preserves the original single-fork preference-pair JSONL behavior.
 
 ## Alignment and acceptance rules
 

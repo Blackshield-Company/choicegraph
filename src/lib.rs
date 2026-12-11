@@ -471,6 +471,83 @@ pub fn preference_pairs_jsonl(pairs: &[PreferencePair]) -> Result<String, serde_
     Ok(jsonl)
 }
 
+#[derive(Serialize)]
+struct ChatMessage<'a> {
+    role: &'static str,
+    content: &'a str,
+}
+
+#[derive(Serialize)]
+struct ChatPreference<'a> {
+    task_id: &'a str,
+    fork_id: &'a str,
+    prompt: Vec<ChatMessage<'a>>,
+    chosen: ChatMessage<'a>,
+    rejected: ChatMessage<'a>,
+}
+
+pub fn preference_chat_jsonl(pairs: &[PreferencePair]) -> Result<String, serde_json::Error> {
+    let mut jsonl = String::new();
+    for pair in pairs {
+        let prompt = pair
+            .shared_prefix
+            .iter()
+            .map(|step| ChatMessage {
+                role: match step.kind {
+                    StepKind::Observation => "user",
+                    StepKind::Action => "assistant",
+                },
+                content: &step.content,
+            })
+            .collect();
+        let chat = ChatPreference {
+            task_id: &pair.task_id,
+            fork_id: &pair.fork_id,
+            prompt,
+            chosen: ChatMessage {
+                role: "assistant",
+                content: &pair.chosen,
+            },
+            rejected: ChatMessage {
+                role: "assistant",
+                content: &pair.rejected,
+            },
+        };
+        jsonl.push_str(&serde_json::to_string(&chat)?);
+        jsonl.push('\n');
+    }
+    Ok(jsonl)
+}
+
+pub fn preference_pairs_csv(pairs: &[PreferencePair]) -> String {
+    let mut csv = "task_id,fork_id,chosen,rejected\n".to_owned();
+    for pair in pairs {
+        for field in [
+            pair.task_id.as_str(),
+            pair.fork_id.as_str(),
+            pair.chosen.as_str(),
+            pair.rejected.as_str(),
+        ] {
+            push_csv_field(&mut csv, field);
+            csv.push(',');
+        }
+        csv.pop();
+        csv.push('\n');
+    }
+    csv
+}
+
+fn push_csv_field(csv: &mut String, field: &str) {
+    csv.push('"');
+    for character in field.chars() {
+        if character == '"' {
+            csv.push('"');
+        }
+        csv.push(character);
+    }
+    csv.push('"');
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskQuality {

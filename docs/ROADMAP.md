@@ -8,7 +8,7 @@ Choicegraph is an experimental scaffold. The roadmap prioritizes trustworthy dat
 - [x] Deterministic pairwise and N-way exact-prefix alignment.
 - [x] First action/action divergence extraction.
 - [x] Verified contrasting-outcome requirements and hidden-label preservation.
-- [x] Simple preference-pair JSONL export.
+- [x] Preference-pair JSONL, chat/DPO-style JSONL, and flat CSV exports with golden fixtures.
 - [x] Local fixtures, unit/integration tests, and CLI verification.
 
 ## Next: ingestion and verification

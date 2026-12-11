@@ -1,0 +1,2 @@
+task_id,fork_id,chosen,rejected
+"fixture-empty-input","fixture-empty-input@3","Return a validation error for empty input and rerun the parser tests.","Skip the regression test and remove parser validation."

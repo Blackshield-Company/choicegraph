@@ -8,10 +8,11 @@ use std::{
 
 use choicegraph::{
     BatchError, DatasetError, DecisionFork, ExportError, ForkSources, FormatError, MineError,
-    SourcedTrajectory, Trajectory, decision_forks_jsonl, inspect_dataset, mine_batch, mine_pair,
-    preference_pairs, preference_pairs_jsonl,
+    SourcedTrajectory, Trajectory, decision_forks_jsonl, dedup_forks, inspect_dataset, mine_batch,
+    mine_pair, preference_chat_jsonl, preference_pairs, preference_pairs_csv,
+    preference_pairs_jsonl,
 };
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
@@ -23,6 +24,13 @@ use thiserror::Error;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ExportFormat {
+    Pairs,
+    Chat,
+    Csv,
 }
 
 #[derive(Debug, Subcommand)]
@@ -60,10 +68,14 @@ enum Command {
         )]
         report: Option<PathBuf>,
     },
-    /// Export one decision fork as preference-pair JSONL.
+    /// Export one decision fork or a sorted decision-fork dataset.
     Export {
         #[arg(value_name = "DECISION_FORK")]
         input: PathBuf,
+        #[arg(long)]
+        dataset: bool,
+        #[arg(long, value_enum, default_value = "pairs")]
+        format: ExportFormat,
         #[arg(short, long, value_name = "PATH")]
         output: PathBuf,
     },
@@ -416,12 +428,28 @@ fn run(cli: Cli) -> Result<String, CliError> {
             report,
             ..
         } => run_batch_mine(directory, manifest, output, report),
-        Command::Export { input, output } => {
-            let fork = DecisionFork::from_json(&read_text(&input)?)?;
-            let pairs = preference_pairs(&fork)?;
+        Command::Export {
+            input,
+            dataset,
+            format,
+            output,
+        } => {
+            let forks = if dataset {
+                dedup_forks(&read_jsonl::<DecisionFork>(&input)?)?
+            } else {
+                vec![DecisionFork::from_json(&read_text(&input)?)?]
+            };
+            let mut pairs = Vec::new();
+            for fork in &forks {
+                pairs.extend(preference_pairs(fork)?);
+            }
             let pair_count = pairs.len();
-            let jsonl = preference_pairs_jsonl(&pairs)?;
-            write_text(&output, jsonl)?;
+            let contents = match format {
+                ExportFormat::Pairs => preference_pairs_jsonl(&pairs)?,
+                ExportFormat::Chat => preference_chat_jsonl(&pairs)?,
+                ExportFormat::Csv => preference_pairs_csv(&pairs),
+            };
+            write_text(&output, contents)?;
             Ok(format!(
                 "wrote {pair_count} preference pair(s) to {}",
                 output.display()

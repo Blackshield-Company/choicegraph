@@ -6,7 +6,7 @@ Choicegraph is a deliberately small tracer-bullet core for turning two or more p
 
 ## Components
 
-- `src/lib.rs` owns the versioned Serde data models, trajectory and decision-fork semantic validation, exact-prefix alignment, pairwise/N-way and grouped batch mining, contrast checks, stable source mapping, deterministic dataset serialization, inspection, and preference-pair conversion.
+- `src/lib.rs` owns the versioned Serde data models, trajectory and decision-fork semantic validation, exact-prefix alignment, pairwise/N-way and grouped batch mining, contrast checks, stable source mapping, deterministic dataset serialization, inspection, and preference-pair, chat, and CSV conversion.
 - `src/main.rs` is a thin Clap CLI with three commands: `mine`, `export`, and `inspect`. It handles file, directory, and manifest I/O and writes validation and inspection reports without hiding library behavior.
 - `fixtures/trajectories/` contains two complete attempts at the same task with a shared prefix, divergent actions, and verified opposite outcomes, plus `whitespace-*.json` trajectories that fail load-time validation.
 - `fixtures/forks/` contains decision-fork CLI inputs: `swapped-candidates.json` is a valid fork with its candidates in non-canonical order, and the others (including the `whitespace-*.json` forks) are structurally valid but semantically broken.
