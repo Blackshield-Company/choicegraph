@@ -10,12 +10,16 @@ use choicegraph::{
     BatchError, ConversionError, DatasetError, DecisionFork, ExportError, ForkSources, FormatError,
     MAX_GENERIC_LOG_BYTES, MineError, SourcedTrajectory, Trajectory, convert_generic_jsonl,
     decision_forks_jsonl, dedup_forks, inspect_dataset, mine_batch, mine_pair,
-    native_trajectories_jsonl, preference_chat_jsonl, preference_pairs, preference_pairs_csv,
-    preference_pairs_jsonl,
+    native_trajectories_jsonl, preference_chat_jsonl, preference_pair_jsonl, preference_pairs,
+    preference_pairs_csv,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
+
+const MAX_EXPORT_INPUT_BYTES: usize = MAX_GENERIC_LOG_BYTES;
+const MAX_EXPORT_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
+const PREFERENCE_CSV_HEADER: &str = "task_id,fork_id,chosen,rejected\n";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -147,6 +151,10 @@ enum CliError {
     Inspection { count: usize, report: PathBuf },
     #[error("could not serialize JSON output: {0}")]
     Serialize(#[from] serde_json::Error),
+    #[error("'{path}' exceeds {maximum} bytes")]
+    InputTooLarge { path: PathBuf, maximum: usize },
+    #[error("export output exceeds {maximum} bytes")]
+    OutputTooLarge { maximum: usize },
 }
 
 fn read_text(path: &Path) -> Result<String, CliError> {
@@ -168,7 +176,20 @@ fn read_bounded(path: &Path, maximum: usize) -> Result<Vec<u8>, CliError> {
             path: path.to_owned(),
             source,
         })?;
+    if bytes.len() > maximum {
+        return Err(CliError::InputTooLarge {
+            path: path.to_owned(),
+            maximum,
+        });
+    }
     Ok(bytes)
+}
+
+fn read_bounded_text(path: &Path, maximum: usize) -> Result<String, CliError> {
+    String::from_utf8(read_bounded(path, maximum)?).map_err(|error| CliError::Read {
+        path: path.to_owned(),
+        source: io::Error::new(io::ErrorKind::InvalidData, error),
+    })
 }
 
 fn comparable_path(path: &Path) -> PathBuf {
@@ -182,8 +203,7 @@ fn comparable_path(path: &Path) -> PathBuf {
     fs::canonicalize(&absolute).unwrap_or(absolute)
 }
 
-fn read_jsonl<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, CliError> {
-    let text = read_text(path)?;
+fn parse_jsonl<T: DeserializeOwned>(path: &Path, text: &str) -> Result<Vec<T>, CliError> {
     text.lines()
         .enumerate()
         .filter(|(_, line)| !line.trim().is_empty())
@@ -195,6 +215,25 @@ fn read_jsonl<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, CliError> {
             })
         })
         .collect()
+}
+
+fn read_jsonl<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, CliError> {
+    parse_jsonl(path, &read_text(path)?)
+}
+
+fn read_bounded_jsonl<T: DeserializeOwned>(
+    path: &Path,
+    maximum: usize,
+) -> Result<Vec<T>, CliError> {
+    parse_jsonl(path, &read_bounded_text(path, maximum)?)
+}
+
+fn append_export(contents: &mut String, rendered: &str, maximum: usize) -> Result<(), CliError> {
+    if contents.len().saturating_add(rendered.len()) > maximum {
+        return Err(CliError::OutputTooLarge { maximum });
+    }
+    contents.push_str(rendered);
+    Ok(())
 }
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
@@ -500,21 +539,42 @@ fn run(cli: Cli) -> Result<String, CliError> {
             format,
             output,
         } => {
-            let forks = if dataset {
-                dedup_forks(&read_jsonl::<DecisionFork>(&input)?)?
-            } else {
-                vec![DecisionFork::from_json(&read_text(&input)?)?]
-            };
-            let mut pairs = Vec::new();
-            for fork in &forks {
-                pairs.extend(preference_pairs(fork)?);
+            if comparable_path(&input) == comparable_path(&output) {
+                return Err(CliError::InvalidPath(
+                    "export input and output must be distinct paths".to_owned(),
+                ));
             }
-            let pair_count = pairs.len();
-            let contents = match format {
-                ExportFormat::Pairs => preference_pairs_jsonl(&pairs)?,
-                ExportFormat::Chat => preference_chat_jsonl(&pairs)?,
-                ExportFormat::Csv => preference_pairs_csv(&pairs),
+            let forks = if dataset {
+                dedup_forks(&read_bounded_jsonl::<DecisionFork>(
+                    &input,
+                    MAX_EXPORT_INPUT_BYTES,
+                )?)?
+            } else {
+                vec![DecisionFork::from_json(&read_bounded_text(
+                    &input,
+                    MAX_EXPORT_INPUT_BYTES,
+                )?)?]
             };
+            let mut pair_count = 0;
+            let mut contents = if matches!(format, ExportFormat::Csv) {
+                PREFERENCE_CSV_HEADER.to_owned()
+            } else {
+                String::new()
+            };
+            for fork in &forks {
+                for pair in preference_pairs(fork)? {
+                    let rendered = match format {
+                        ExportFormat::Pairs => preference_pair_jsonl(&pair)?,
+                        ExportFormat::Chat => preference_chat_jsonl(std::slice::from_ref(&pair))?,
+                        ExportFormat::Csv => preference_pairs_csv(std::slice::from_ref(&pair))
+                            .strip_prefix(PREFERENCE_CSV_HEADER)
+                            .expect("CSV serializer emits its header")
+                            .to_owned(),
+                    };
+                    append_export(&mut contents, &rendered, MAX_EXPORT_OUTPUT_BYTES)?;
+                    pair_count += 1;
+                }
+            }
             write_text(&output, contents)?;
             Ok(format!(
                 "wrote {pair_count} preference pair(s) to {}",
@@ -651,6 +711,18 @@ mod tests {
 
         assert!(!output.exists());
         assert!(!temp.exists());
+    }
+
+    #[test]
+    fn export_append_enforces_the_total_output_cap_without_partial_append() {
+        let mut contents = "1234".to_owned();
+
+        let error = append_export(&mut contents, "56789", 8).expect_err("output cap");
+
+        assert!(matches!(error, CliError::OutputTooLarge { maximum: 8 }));
+        assert_eq!(contents, "1234");
+        append_export(&mut contents, "5678", 8).expect("exact limit");
+        assert_eq!(contents, "12345678");
     }
 
     #[cfg(unix)]

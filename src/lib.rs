@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 mod convert;
 
@@ -372,10 +372,10 @@ pub struct Candidate {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PreferencePair {
+pub struct PreferencePair<'a> {
     pub task_id: String,
     pub fork_id: String,
-    pub shared_prefix: Vec<Step>,
+    pub shared_prefix: Cow<'a, [Step]>,
     pub chosen: String,
     pub rejected: String,
 }
@@ -397,7 +397,7 @@ pub enum ExportError {
 /// The verified-contrast check runs first and keeps reporting
 /// [`ExportError::RequiresVerifiedContrast`]; any other semantic violation
 /// is reported as [`ExportError::InvalidFork`].
-pub fn preference_pair(fork: &DecisionFork) -> Result<PreferencePair, ExportError> {
+pub fn preference_pair(fork: &DecisionFork) -> Result<PreferencePair<'_>, ExportError> {
     if fork.candidates.len() > 2 {
         return Err(ExportError::RequiresPairwiseFork {
             count: fork.candidates.len(),
@@ -410,7 +410,7 @@ pub fn preference_pair(fork: &DecisionFork) -> Result<PreferencePair, ExportErro
     Ok(pairs.into_iter().next().expect("one preference pair"))
 }
 
-pub fn preference_pairs(fork: &DecisionFork) -> Result<Vec<PreferencePair>, ExportError> {
+pub fn preference_pairs(fork: &DecisionFork) -> Result<Vec<PreferencePair<'_>>, ExportError> {
     if fork.candidates.len() < 2
         || fork
             .candidates
@@ -458,7 +458,7 @@ pub fn preference_pairs(fork: &DecisionFork) -> Result<Vec<PreferencePair>, Expo
             pairs.push(PreferencePair {
                 task_id: fork.task_id.clone(),
                 fork_id: fork.fork_id.clone(),
-                shared_prefix: fork.shared_prefix.clone(),
+                shared_prefix: Cow::Borrowed(&fork.shared_prefix),
                 chosen: chosen.action.clone(),
                 rejected: rejected.action.clone(),
             });

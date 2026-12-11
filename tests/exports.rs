@@ -5,8 +5,8 @@ use std::{
 };
 
 use choicegraph::{
-    DecisionFork, PreferencePair, preference_chat_jsonl, preference_pairs, preference_pairs_csv,
-    preference_pairs_jsonl,
+    DecisionFork, MAX_GENERIC_LOG_BYTES, PreferencePair, preference_chat_jsonl, preference_pairs,
+    preference_pairs_csv, preference_pairs_jsonl,
 };
 use serde_json::{Value, json};
 
@@ -47,6 +47,11 @@ fn outputs(pairs: &[PreferencePair]) -> (String, String, String) {
 fn all_export_formats_match_golden_fixtures_and_omit_hidden_labels() {
     let fork = fixture_fork();
     let pairs = preference_pairs(&fork).expect("preference pairs");
+    assert!(
+        pairs
+            .iter()
+            .all(|pair| matches!(pair.shared_prefix, std::borrow::Cow::Borrowed(_)))
+    );
     let (pairs_jsonl, chat_jsonl, csv) = outputs(&pairs);
 
     assert_eq!(
@@ -141,7 +146,8 @@ fn every_three_way_candidate_permutation_has_identical_exports() {
 
 #[test]
 fn csv_quoting_preserves_commas_quotes_and_newlines() {
-    let mut pair = preference_pairs(&fixture_fork()).expect("pairs").remove(0);
+    let fork = fixture_fork();
+    let mut pair = preference_pairs(&fork).expect("pairs").remove(0);
     pair.task_id = "task,\"one\"\nnext".to_owned();
     pair.fork_id = "fork,+@=-3".to_owned();
     pair.chosen = "choose \"carefully\", then\r\ncontinue".to_owned();
@@ -292,4 +298,56 @@ fn cli_rejects_duplicate_candidate_actions_for_every_format() {
         );
         assert!(!output_path.exists(), "{format}");
     }
+}
+
+#[test]
+fn cli_export_refuses_to_replace_its_input() {
+    let directory = output_dir("input-collision");
+    let input = directory.join("input.jsonl");
+    fs::write(
+        &input,
+        include_str!("../fixtures/forks/swapped-candidates.json"),
+    )
+    .expect("export input");
+    let original = fs::read(&input).expect("original input");
+
+    for dataset in [false, true] {
+        let mut arguments = vec!["export"];
+        if dataset {
+            arguments.push("--dataset");
+        }
+        arguments.extend([
+            input.to_str().expect("UTF-8 input"),
+            "--output",
+            input.to_str().expect("UTF-8 output"),
+        ]);
+        let output = run_cli(&arguments);
+
+        assert_eq!(output.status.code(), Some(1), "dataset={dataset}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("distinct paths"));
+        assert_eq!(fs::read(&input).expect("preserved input"), original);
+    }
+}
+
+#[test]
+fn cli_dataset_export_rejects_oversize_input_without_output() {
+    let directory = output_dir("oversize-input");
+    let input = directory.join("oversize.jsonl");
+    let output_path = directory.join("pairs.jsonl");
+    fs::write(&input, vec![b'\n'; MAX_GENERIC_LOG_BYTES + 1]).expect("oversize input");
+
+    let output = run_cli(&[
+        "export",
+        "--dataset",
+        input.to_str().expect("UTF-8 input"),
+        "--output",
+        output_path.to_str().expect("UTF-8 output"),
+    ]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains(&format!("exceeds {MAX_GENERIC_LOG_BYTES} bytes"))
+    );
+    assert!(!output_path.exists());
 }

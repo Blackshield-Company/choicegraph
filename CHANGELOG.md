@@ -4,7 +4,7 @@
 
 - Add bounded generic JSONL trajectory conversion with canonical native staging output, content-free per-line loss reports, order-independent conflicting-duplicate rejection, and partial-valid-output reporting; no external log compatibility or direct JSONL mining input is claimed.
 
-- Add opt-in chat/DPO-style JSONL and flat CSV exports, golden fixtures, and sorted, deduplicated multi-fork dataset export with `--dataset`; the default preference-pair CLI remains compatible.
+- Add opt-in chat/DPO-style JSONL and flat CSV exports, golden fixtures, and sorted, deduplicated multi-fork dataset export with `--dataset`; the default preference-pair CLI remains compatible. Bound export input to 16 MiB and output to 64 MiB, stream one pair at a time, and reject input/output collisions. Breaking library change: `PreferencePair` now has a lifetime and its `shared_prefix` is a `Cow<'a, [Step]>`, borrowed by `preference_pairs` and owned after deserialization.
 
 - Synchronize temporary files and parent directories during publication, reject symlink destinations, and constrain temporary files to the destination directory; report and dataset publication remain separate operations.
 
