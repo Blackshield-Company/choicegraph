@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Breaking: inspection reports are now `choicegraph.inspection-report` version 2. `TaskQuality` and `InspectionReport` gained public fields, so library code that builds them with struct literals must be updated.
+- Breaking: input files are now limited to 16 MiB when read by pairwise `mine`, manifests, batch `.json` inputs, and `inspect`; larger inputs that used to load now fail.
+- A leading UTF-8 byte order mark is stripped once at the start of a file. Library parsers no longer strip a mark from each document or JSONL line, so a mark inside a line is rejected.
 - Accept one leading UTF-8 BOM and CRLF across native document/JSONL readers and both converters; preserve physical line numbers and emit canonical LF-only output.
 - Reject Unix hard-link and same-file collisions by device/inode in addition to canonical paths for mine, convert, export, and inspect input/output/report paths.
 - Make `mine` error strings content-free, including batch file/task/skipped messages; explicit structured lineage fields remain unchanged.

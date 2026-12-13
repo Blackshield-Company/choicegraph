@@ -250,7 +250,7 @@ Input is bounded to 16 MiB and may start with one UTF-8 BOM. Every invalid JSONL
 
 ## Dataset inspection reports
 
-`choicegraph inspect FORKS.jsonl PAIRS.jsonl --output REPORT.json` reads decision-fork JSONL and preference-pair JSONL without treating the hidden fork outcomes as exportable fields. It writes `choicegraph.inspection-report` version 1 as deterministic pretty JSON with one trailing newline.
+`choicegraph inspect FORKS.jsonl PAIRS.jsonl --output REPORT.json` reads decision-fork JSONL and preference-pair JSONL without treating the hidden fork outcomes as exportable fields. It writes `choicegraph.inspection-report` version 2 as deterministic pretty JSON with one trailing newline. Version 2 adds per-task attempt counts and outcome balance, global outcome totals, and shared-prefix statistics; readers of version 1 reports should not expect those fields.
 
 The report contains total, valid, and invalid `forks`; per-task `tasks` entries with `forks`, candidate `attempts`, `successes`, `failures`, and `longest_shared_prefix`; global `outcomes` success/failure balance; `shared_prefix` shortest/longest/total step counts plus sorted `longest_fork_ids`; `divergence_depths` counts sorted by index; `verified_candidates` and `unverified_candidates`; the number of `preference_pairs`; and sorted `label_leakage` issues. Candidate, outcome, and prefix statistics cover every decoded fork, including forks also counted as invalid; an empty dataset has zero prefix statistics. Format/version mismatches and semantic-validation failures count as invalid forks. Blank JSONL lines are skipped. Structural JSON or JSONL errors instead identify the file and original line number and prevent inspection. Inputs are bounded to 16 MiB and cannot collide with the output.
 

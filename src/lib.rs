@@ -15,6 +15,8 @@ use thiserror::Error;
 pub const TRAJECTORY_FORMAT: &str = "choicegraph.trajectory";
 pub const DECISION_FORK_FORMAT: &str = "choicegraph.decision-fork";
 pub const FORMAT_VERSION: u32 = 1;
+/// Version written in inspection reports; version 2 added per-task and global quality statistics.
+pub const INSPECTION_REPORT_VERSION: u32 = 2;
 pub const DECISION_FORK_NWAY_VERSION: u32 = 2;
 pub const MAX_CANDIDATES: usize = 64;
 pub const MAX_PREFERENCE_PAIRS: usize = 256;
@@ -32,8 +34,8 @@ pub struct Trajectory {
 
 impl Trajectory {
     pub fn from_json(json: &str) -> Result<Self, FormatError> {
-        let trajectory: Self = serde_json::from_str(json.strip_prefix('\u{feff}').unwrap_or(json))
-            .map_err(FormatError::MalformedTrajectory)?;
+        let trajectory: Self =
+            serde_json::from_str(json).map_err(FormatError::MalformedTrajectory)?;
         if trajectory.format != TRAJECTORY_FORMAT {
             return Err(FormatError::UnsupportedFormat {
                 expected: TRAJECTORY_FORMAT,
@@ -126,8 +128,8 @@ pub struct DecisionFork {
 
 impl DecisionFork {
     pub fn from_json(json: &str) -> Result<Self, FormatError> {
-        let mut fork: Self = serde_json::from_str(json.strip_prefix('\u{feff}').unwrap_or(json))
-            .map_err(FormatError::MalformedDecisionFork)?;
+        let mut fork: Self =
+            serde_json::from_str(json).map_err(FormatError::MalformedDecisionFork)?;
         if fork.format != DECISION_FORK_FORMAT {
             return Err(FormatError::UnsupportedFormat {
                 expected: DECISION_FORK_FORMAT,
@@ -744,7 +746,7 @@ pub fn inspect_dataset(
 
     InspectionReport {
         format: "choicegraph.inspection-report".to_owned(),
-        version: FORMAT_VERSION,
+        version: INSPECTION_REPORT_VERSION,
         forks: forks.len(),
         valid_forks: forks.len() - invalid_forks,
         invalid_forks,

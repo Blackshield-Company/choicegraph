@@ -44,14 +44,23 @@ fn bom_and_crlf_are_accepted_without_changing_native_output() {
         fs::read_to_string(root().join("fixtures/trajectories/empty-input-success.json")).unwrap();
     let expected = Trajectory::from_json(&trajectory).unwrap();
     assert_eq!(
-        Trajectory::from_json(&String::from_utf8(bom_crlf(trajectory.as_bytes())).unwrap())
-            .unwrap(),
+        Trajectory::from_json(
+            String::from_utf8(bom_crlf(trajectory.as_bytes()))
+                .unwrap()
+                .trim_start_matches('\u{feff}')
+        )
+        .unwrap(),
         expected
     );
     let fork = fs::read_to_string(root().join("fixtures/forks/swapped-candidates.json")).unwrap();
     let expected = DecisionFork::from_json(&fork).unwrap();
     assert_eq!(
-        DecisionFork::from_json(&String::from_utf8(bom_crlf(fork.as_bytes())).unwrap()).unwrap(),
+        DecisionFork::from_json(
+            String::from_utf8(bom_crlf(fork.as_bytes()))
+                .unwrap()
+                .trim_start_matches('\u{feff}')
+        )
+        .unwrap(),
         expected
     );
 
@@ -463,4 +472,12 @@ fn hard_link_collisions_are_rejected_before_publication() {
         .code(),
         Some(1)
     );
+}
+
+#[test]
+fn library_parsers_reject_a_byte_order_mark_inside_the_document_text() {
+    let trajectory =
+        fs::read_to_string(root().join("fixtures/trajectories/empty-input-success.json")).unwrap();
+    let with_bom = format!("\u{feff}{trajectory}");
+    assert!(Trajectory::from_json(&with_bom).is_err());
 }
