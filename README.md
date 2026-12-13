@@ -8,7 +8,7 @@ Choicegraph is an experimental, local-only Rust CLI and library for mining **ver
 
 ## What works
 
-- Reads the versioned `choicegraph.trajectory` JSON format and converts a bounded, generic JSONL log shape into native trajectory JSONL with explicit per-line loss reports. `mine --jsonl` reads that JSONL directly.
+- Reads the versioned `choicegraph.trajectory` JSON format and converts bounded, generic or generic-chat JSONL log shapes into native trajectory JSONL with explicit per-line loss reports. `mine --jsonl` reads that JSONL directly. Native readers accept one leading UTF-8 BOM and CRLF input.
 - Requires at least two attempts at the same task with an exact shared prefix.
 - Requires all outcomes to be verified, with at least one success and one failure.
 - Extracts the first action-to-action divergence into versioned `choicegraph.decision-fork` JSON.
@@ -17,7 +17,9 @@ Choicegraph is an experimental, local-only Rust CLI and library for mining **ver
 - Produces deterministic output regardless of trajectory argument order.
 - Batch-mines directory or JSON-manifest inputs grouped by `task_id`, with stable source references and per-file validation reports.
 - Deduplicates identical forks and rejects conflicting definitions that reuse a `fork_id`; dataset replacement uses an atomic rename after flushing a temporary file.
-- Inspects task counts, divergence depths, outcome verification, preference schemas, and hidden-label leakage.
+- Inspects per-task fork/attempt counts, outcome balance, shared-prefix statistics, divergence depths, outcome verification, preference schemas, and hidden-label leakage.
+- Validates trajectory, fork, and preference-pair documents or JSONL with content-free per-line errors; `mine` error text is also content-free.
+- Rejects canonical-path and Unix hard-link/same-file collisions between inputs, outputs, and reports.
 - Rejects malformed input, missing common prefixes, non-action divergences, unverified outcomes, matching outcomes, and branches that never diverge.
 
 “Verified” is an input guarantee: Choicegraph checks the label and preserves its evidence, but does not independently execute the claimed verification. See [the format documentation](docs/FORMATS.md).
@@ -85,7 +87,11 @@ cargo run --locked -- convert \
   --report target/example-conversion.json
 ```
 
-The converter accepts only the generic shape in [FORMATS.md](docs/FORMATS.md); it does not claim compatibility with external log formats. Invalid records are listed by input line, valid records are still written, and any rejected record makes the command exit with code 1. Mine the converted output directly with `choicegraph mine --jsonl OUTPUT.jsonl --output FORKS.jsonl`. Each JSONL line is validated like a single trajectory document and is reported as `FILE.jsonl:LINE`. Output includes outcomes and evidence and is not a training export.
+The converter accepts only the generic shapes in [FORMATS.md](docs/FORMATS.md); it does not claim compatibility with external log formats. Invalid records are listed by input line, valid records are still written, and any rejected record makes the command exit with code 1. Mine the converted output directly with `choicegraph mine --jsonl OUTPUT.jsonl --output FORKS.jsonl`. Each JSONL line is validated like a single trajectory document and is reported as `FILE.jsonl:LINE`. Output includes outcomes and evidence and is not a training export.
+
+Select the second, documented chat-transcript adapter with `convert --input-format chat`. Its `user` and `tool_result` messages become observations; `assistant` and `tool_call` messages become actions. It uses the same bounds, canonical output, duplicate rejection, and content-free loss reporting.
+
+Use `validate INPUT --kind trajectories|forks|pairs [--jsonl]` to check formats without mining or exporting. JSONL failures are reported independently as `PATH:LINE: ERROR` and produce exit 1 without quoting record contents. See [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md) for an executed convert → mine → inspect → export workflow.
 
 ## Library
 
@@ -103,6 +109,7 @@ Fixtures and integration tests are local and hermetic. No network service, model
 
 ## Documentation
 
+- [Getting started: convert → mine → inspect → export](docs/GETTING-STARTED.md)
 - [Trajectory, decision-fork, and preference formats](docs/FORMATS.md)
 - [Architecture and current limitations](docs/ARCHITECTURE.md)
 - [Roadmap](docs/ROADMAP.md)

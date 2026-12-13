@@ -5,7 +5,7 @@ mod convert;
 pub use convert::{
     Conversion, ConversionError, ConversionIssue, ConversionReport, MAX_GENERIC_LOG_BYTES,
     MAX_GENERIC_LOG_ID_BYTES, MAX_GENERIC_LOG_LINE_BYTES, MAX_GENERIC_LOG_RECORDS,
-    MAX_GENERIC_LOG_STEPS, MAX_GENERIC_LOG_TEXT_BYTES, convert_generic_jsonl,
+    MAX_GENERIC_LOG_STEPS, MAX_GENERIC_LOG_TEXT_BYTES, convert_chat_jsonl, convert_generic_jsonl,
     native_trajectories_jsonl,
 };
 
@@ -15,6 +15,8 @@ use thiserror::Error;
 pub const TRAJECTORY_FORMAT: &str = "choicegraph.trajectory";
 pub const DECISION_FORK_FORMAT: &str = "choicegraph.decision-fork";
 pub const FORMAT_VERSION: u32 = 1;
+/// Version written in inspection reports; version 2 added per-task and global quality statistics.
+pub const INSPECTION_REPORT_VERSION: u32 = 2;
 pub const DECISION_FORK_NWAY_VERSION: u32 = 2;
 pub const MAX_CANDIDATES: usize = 64;
 pub const MAX_PREFERENCE_PAIRS: usize = 256;
@@ -589,6 +591,26 @@ fn push_csv_field(csv: &mut String, field: &str) {
 pub struct TaskQuality {
     pub task_id: String,
     pub forks: usize,
+    pub attempts: usize,
+    pub successes: usize,
+    pub failures: usize,
+    pub longest_shared_prefix: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutcomeBalance {
+    pub successes: usize,
+    pub failures: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedPrefixStats {
+    pub shortest: usize,
+    pub longest: usize,
+    pub total_steps: usize,
+    pub longest_fork_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -607,6 +629,8 @@ pub struct InspectionReport {
     pub valid_forks: usize,
     pub invalid_forks: usize,
     pub tasks: Vec<TaskQuality>,
+    pub outcomes: OutcomeBalance,
+    pub shared_prefix: SharedPrefixStats,
     pub divergence_depths: Vec<DivergenceDepth>,
     pub verified_candidates: usize,
     pub unverified_candidates: usize,
@@ -618,15 +642,57 @@ pub fn inspect_dataset(
     forks: &[DecisionFork],
     preferences: &[serde_json::Value],
 ) -> InspectionReport {
-    let mut tasks: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut tasks: BTreeMap<&str, TaskQuality> = BTreeMap::new();
     let mut depths: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut outcomes = OutcomeBalance {
+        successes: 0,
+        failures: 0,
+    };
+    let mut shared_prefix = SharedPrefixStats {
+        shortest: usize::MAX,
+        longest: 0,
+        total_steps: 0,
+        longest_fork_ids: Vec::new(),
+    };
     let mut verified_candidates = 0;
     let mut unverified_candidates = 0;
     let mut invalid_forks = 0;
     for fork in forks {
-        *tasks.entry(fork.task_id.as_str()).or_default() += 1;
+        let task = tasks
+            .entry(fork.task_id.as_str())
+            .or_insert_with(|| TaskQuality {
+                task_id: fork.task_id.clone(),
+                forks: 0,
+                attempts: 0,
+                successes: 0,
+                failures: 0,
+                longest_shared_prefix: 0,
+            });
+        task.forks += 1;
+        task.attempts = task.attempts.saturating_add(fork.candidates.len());
+        task.longest_shared_prefix = task.longest_shared_prefix.max(fork.shared_prefix.len());
         *depths.entry(fork.divergence_index).or_default() += 1;
+        let prefix_len = fork.shared_prefix.len();
+        shared_prefix.shortest = shared_prefix.shortest.min(prefix_len);
+        shared_prefix.total_steps = shared_prefix.total_steps.saturating_add(prefix_len);
+        if prefix_len > shared_prefix.longest {
+            shared_prefix.longest = prefix_len;
+            shared_prefix.longest_fork_ids.clear();
+        }
+        if prefix_len == shared_prefix.longest {
+            shared_prefix.longest_fork_ids.push(fork.fork_id.clone());
+        }
         for candidate in &fork.candidates {
+            match candidate.hidden_outcome.status {
+                OutcomeStatus::Success => {
+                    task.successes += 1;
+                    outcomes.successes += 1;
+                }
+                OutcomeStatus::Failure => {
+                    task.failures += 1;
+                    outcomes.failures += 1;
+                }
+            }
             if candidate.hidden_outcome.verified {
                 verified_candidates += 1;
             } else {
@@ -640,6 +706,13 @@ pub fn inspect_dataset(
             invalid_forks += 1;
         }
     }
+
+    if forks.is_empty() {
+        shared_prefix.shortest = 0;
+        shared_prefix.longest_fork_ids.clear();
+    }
+    shared_prefix.longest_fork_ids.sort();
+    shared_prefix.longest_fork_ids.dedup();
 
     let mut label_leakage = Vec::new();
     for (index, preference) in preferences.iter().enumerate() {
@@ -673,17 +746,13 @@ pub fn inspect_dataset(
 
     InspectionReport {
         format: "choicegraph.inspection-report".to_owned(),
-        version: FORMAT_VERSION,
+        version: INSPECTION_REPORT_VERSION,
         forks: forks.len(),
         valid_forks: forks.len() - invalid_forks,
         invalid_forks,
-        tasks: tasks
-            .into_iter()
-            .map(|(task_id, forks)| TaskQuality {
-                task_id: task_id.to_owned(),
-                forks,
-            })
-            .collect(),
+        tasks: tasks.into_values().collect(),
+        outcomes,
+        shared_prefix,
         divergence_depths: depths
             .into_iter()
             .map(|(divergence_index, forks)| DivergenceDepth {
@@ -826,6 +895,119 @@ pub enum MineError {
     NoContrastingOutcomes,
     #[error("mined decision fork is invalid: {0}")]
     InvalidFork(#[source] ForkValidationError),
+}
+
+pub fn content_free_format_error(error: &FormatError) -> String {
+    match error {
+        FormatError::MalformedTrajectory(error) => format!(
+            "malformed trajectory JSON: {}",
+            content_free_json_error(error)
+        ),
+        FormatError::MalformedDecisionFork(error) => format!(
+            "malformed decision-fork JSON: {}",
+            content_free_json_error(error)
+        ),
+        FormatError::UnsupportedFormat { expected, .. } => {
+            format!("unsupported format; expected '{expected}'")
+        }
+        FormatError::UnsupportedVersion { version, .. } => {
+            format!("unsupported format version {version}")
+        }
+        FormatError::InvalidDecisionFork(error) => {
+            format!("invalid decision fork: {}", content_free_fork_error(error))
+        }
+        FormatError::InvalidTrajectory(error) => format!("invalid trajectory: {error}"),
+    }
+}
+
+pub fn content_free_json_error(error: &serde_json::Error) -> String {
+    let category = match error.classify() {
+        serde_json::error::Category::Io => "JSON input/output error",
+        serde_json::error::Category::Syntax => "invalid JSON syntax",
+        serde_json::error::Category::Data => "record data does not match the selected schema",
+        serde_json::error::Category::Eof => "unexpected end of JSON",
+    };
+    format!(
+        "{category} at line {}, column {}",
+        error.line(),
+        error.column()
+    )
+}
+
+pub fn content_free_mine_error(error: &MineError) -> String {
+    match error {
+        MineError::NotEnoughTrajectories { count } => {
+            format!("expected at least 2 trajectories, found {count}")
+        }
+        MineError::InvalidTrajectory(error) => format!("invalid trajectory: {error}"),
+        MineError::TaskMismatch { .. } => "trajectories are for different tasks".to_owned(),
+        MineError::NoCommonPrefix => "trajectories do not have a common prefix".to_owned(),
+        MineError::NoDecisionDivergence => "trajectory branches never diverge".to_owned(),
+        MineError::DivergenceIsNotAction { index } => {
+            format!("first divergence at step {index} is not exclusively between actions")
+        }
+        MineError::UnverifiedOutcome { .. } => {
+            "a trajectory does not have a verified outcome".to_owned()
+        }
+        MineError::NoContrastingOutcomes => "trajectory outcomes do not contrast".to_owned(),
+        MineError::InvalidFork(error) => format!(
+            "mined decision fork is invalid: {}",
+            content_free_fork_error(error)
+        ),
+    }
+}
+
+fn content_free_fork_error(error: &ForkValidationError) -> String {
+    match error {
+        ForkValidationError::EmptyTaskId => "task_id must not be empty".to_owned(),
+        ForkValidationError::EmptyForkId => "fork_id must not be empty".to_owned(),
+        ForkValidationError::CandidateCount { count } => {
+            format!("expected at least 2 candidates, found {count}")
+        }
+        ForkValidationError::VersionCandidateCount { version, count } => {
+            format!("decision-fork version {version} cannot contain {count} candidates")
+        }
+        ForkValidationError::TooManyCandidates { count, maximum } => {
+            format!("expected at most {maximum} candidates, found {count}")
+        }
+        ForkValidationError::EmptyTrajectoryId => {
+            "candidate trajectory_id must not be empty or whitespace-only".to_owned()
+        }
+        ForkValidationError::DuplicateTrajectoryId { .. } => {
+            "candidates share a trajectory_id".to_owned()
+        }
+        ForkValidationError::DivergenceIndexMismatch {
+            divergence_index,
+            shared_prefix_len,
+        } => format!(
+            "divergence_index {divergence_index} does not equal shared_prefix length {shared_prefix_len}"
+        ),
+        ForkValidationError::EmptySharedPrefix => {
+            "shared_prefix must contain at least one step".to_owned()
+        }
+        ForkValidationError::ForkIdMissingSeparator { .. }
+        | ForkValidationError::ForkIdTaskMismatch { .. }
+        | ForkValidationError::ForkIdIndexNotInteger { .. }
+        | ForkValidationError::ForkIdIndexMismatch { .. } => {
+            "fork_id does not match the canonical task_id and divergence_index".to_owned()
+        }
+        ForkValidationError::EmptyPrefixStepContent { index } => {
+            format!("shared_prefix step {index} has empty or whitespace-only content")
+        }
+        ForkValidationError::EmptyCandidateAction { .. } => {
+            "a candidate has an empty or whitespace-only action".to_owned()
+        }
+        ForkValidationError::IdenticalCandidateActions => {
+            "candidate actions are identical, so there is no decision divergence".to_owned()
+        }
+        ForkValidationError::UnverifiedOutcome { .. } => {
+            "a candidate does not have a verified outcome".to_owned()
+        }
+        ForkValidationError::NoContrastingOutcomes => {
+            "candidate outcomes do not contrast; expected at least one success and one failure"
+                .to_owned()
+        }
+    }
 }
 
 /// Mine the first action divergence from two trajectories.
@@ -971,7 +1153,7 @@ pub fn mine_batch(trajectories: &[SourcedTrajectory]) -> BatchMining {
                 task_id: task_id.to_owned(),
                 sources: sources(),
                 message: format!(
-                    "expected at least 2 trajectories for task '{task_id}', found {}",
+                    "expected at least 2 trajectories for one task, found {}",
                     group.len()
                 ),
             });
@@ -1004,7 +1186,8 @@ pub fn mine_batch(trajectories: &[SourcedTrajectory]) -> BatchMining {
                             task_id: task_id.to_owned(),
                             sources: vec![sourced.source.clone()],
                             message: format!(
-                                "skipped after mining all attempts failed: {group_error}"
+                                "skipped after mining all attempts failed: {}",
+                                content_free_mine_error(&group_error)
                             ),
                         })
                         .collect();
@@ -1042,7 +1225,7 @@ pub fn mine_batch(trajectories: &[SourcedTrajectory]) -> BatchMining {
             Err(error) => batch.errors.push(BatchError {
                 task_id: task_id.to_owned(),
                 sources: sources(),
-                message: error.to_string(),
+                message: content_free_mine_error(&error),
             }),
         }
     }
