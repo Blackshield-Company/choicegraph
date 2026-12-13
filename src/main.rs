@@ -8,10 +8,11 @@ use std::{
 
 use choicegraph::{
     BatchError, ConversionError, DatasetError, DecisionFork, ExportError, ForkSources, FormatError,
-    MAX_GENERIC_LOG_BYTES, MineError, SourcedTrajectory, Trajectory, convert_generic_jsonl,
-    decision_forks_jsonl, dedup_forks, inspect_dataset, mine_batch, mine_pair,
-    native_trajectories_jsonl, preference_chat_jsonl, preference_pair_jsonl, preference_pairs,
-    preference_pairs_csv,
+    MAX_GENERIC_LOG_BYTES, MineError, PreferencePair, SourcedTrajectory, Trajectory,
+    content_free_format_error, content_free_json_error, content_free_mine_error,
+    convert_chat_jsonl, convert_generic_jsonl, decision_forks_jsonl, dedup_forks, inspect_dataset,
+    mine_batch, mine_pair, native_trajectories_jsonl, preference_chat_jsonl, preference_pair_jsonl,
+    preference_pairs, preference_pairs_csv,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Serialize, de::DeserializeOwned};
@@ -36,6 +37,19 @@ enum ExportFormat {
     Pairs,
     Chat,
     Csv,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ConvertInputFormat {
+    Generic,
+    Chat,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ValidateKind {
+    Trajectories,
+    Forks,
+    Pairs,
 }
 
 #[derive(Debug, Subcommand)]
@@ -93,12 +107,23 @@ enum Command {
     },
     /// Convert bounded generic JSONL logs into native trajectory JSONL.
     Convert {
-        #[arg(value_name = "GENERIC_JSONL")]
+        #[arg(value_name = "INPUT_JSONL")]
         input: PathBuf,
+        #[arg(long, value_enum, default_value = "generic")]
+        input_format: ConvertInputFormat,
         #[arg(short, long, value_name = "PATH")]
         output: PathBuf,
         #[arg(long, value_name = "PATH")]
         report: Option<PathBuf>,
+    },
+    /// Validate native trajectories, decision forks, or preference pairs without mining.
+    Validate {
+        input: PathBuf,
+        #[arg(long, value_enum)]
+        kind: ValidateKind,
+        /// Treat input as one record per line instead of one JSON document.
+        #[arg(long)]
+        jsonl: bool,
     },
     /// Inspect a decision-fork dataset and its preference export.
     Inspect {
@@ -162,13 +187,14 @@ enum CliError {
     InputTooLarge { path: PathBuf, maximum: usize },
     #[error("export output exceeds {maximum} bytes")]
     OutputTooLarge { maximum: usize },
+    #[error("{0}")]
+    ContentFreeValidation(String),
+    #[error("validation found {count} error(s)")]
+    ValidationFailed { count: usize },
 }
 
 fn read_text(path: &Path) -> Result<String, CliError> {
-    fs::read_to_string(path).map_err(|source| CliError::Read {
-        path: path.to_owned(),
-        source,
-    })
+    read_bounded_text(path, MAX_GENERIC_LOG_BYTES)
 }
 
 fn read_bounded(path: &Path, maximum: usize) -> Result<Vec<u8>, CliError> {
@@ -193,10 +219,12 @@ fn read_bounded(path: &Path, maximum: usize) -> Result<Vec<u8>, CliError> {
 }
 
 fn read_bounded_text(path: &Path, maximum: usize) -> Result<String, CliError> {
-    String::from_utf8(read_bounded(path, maximum)?).map_err(|error| CliError::Read {
-        path: path.to_owned(),
-        source: io::Error::new(io::ErrorKind::InvalidData, error),
-    })
+    String::from_utf8(read_bounded(path, maximum)?)
+        .map(|text| text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
+        .map_err(|error| CliError::Read {
+            path: path.to_owned(),
+            source: io::Error::new(io::ErrorKind::InvalidData, error),
+        })
 }
 
 fn comparable_path(path: &Path) -> PathBuf {
@@ -208,6 +236,32 @@ fn comparable_path(path: &Path) -> PathBuf {
             .join(path)
     };
     fs::canonicalize(&absolute).unwrap_or(absolute)
+}
+
+fn paths_collide(left: &Path, right: &Path) -> bool {
+    if comparable_path(left) == comparable_path(right) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(left), Ok(right)) = (fs::metadata(left), fs::metadata(right)) {
+            return left.dev() == right.dev() && left.ino() == right.ino();
+        }
+    }
+    false
+}
+
+fn ensure_distinct_paths(paths: &[&Path], message: &str) -> Result<(), CliError> {
+    for (index, left) in paths.iter().enumerate() {
+        if paths[index + 1..]
+            .iter()
+            .any(|right| paths_collide(left, right))
+        {
+            return Err(CliError::InvalidPath(message.to_owned()));
+        }
+    }
+    Ok(())
 }
 
 fn parse_jsonl<T: DeserializeOwned>(path: &Path, text: &str) -> Result<Vec<T>, CliError> {
@@ -222,10 +276,6 @@ fn parse_jsonl<T: DeserializeOwned>(path: &Path, text: &str) -> Result<Vec<T>, C
             })
         })
         .collect()
-}
-
-fn read_jsonl<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, CliError> {
-    parse_jsonl(path, &read_text(path)?)
 }
 
 fn read_bounded_jsonl<T: DeserializeOwned>(
@@ -357,7 +407,7 @@ fn run_batch_mine(
     let report_path = report.unwrap_or_else(|| output.with_extension("report.json"));
     let output_key = comparable_path(&output);
     let report_key = comparable_path(&report_path);
-    if output_key == report_key {
+    if paths_collide(&output, &report_path) {
         return Err(CliError::InvalidPath(
             "--report must differ from --output".to_owned(),
         ));
@@ -406,7 +456,7 @@ fn run_batch_mine(
     };
     if let Some((path, _, _)) = inputs
         .iter()
-        .find(|(path, _, _)| report_explicit && comparable_path(path) == report_key)
+        .find(|(path, _, _)| report_explicit && paths_collide(path, &report_path))
     {
         return Err(CliError::InvalidPath(format!(
             "--report must not overwrite input '{}'",
@@ -414,12 +464,20 @@ fn run_batch_mine(
         )));
     }
     if let Some((path, _, _)) = inputs.iter().find(|(path, _, is_jsonl)| {
-        *is_jsonl && (comparable_path(path) == output_key || comparable_path(path) == report_key)
+        *is_jsonl && (paths_collide(path, &output) || paths_collide(path, &report_path))
     }) {
         return Err(CliError::InvalidPath(format!(
             "--output and --report must differ from the --jsonl input '{}'",
             path.display()
         )));
+    }
+    if inputs.iter().any(|(path, _, _)| {
+        (comparable_path(path) != output_key && paths_collide(path, &output))
+            || (comparable_path(path) != report_key && paths_collide(path, &report_path))
+    }) {
+        return Err(CliError::InvalidPath(
+            "input, output, and report paths must not identify the same file".to_owned(),
+        ));
     }
     inputs.retain(|(path, _, _)| {
         let path = comparable_path(path);
@@ -464,7 +522,7 @@ fn run_batch_mine(
                     Err(error) => files.push(FileValidation {
                         path: line_source,
                         valid: false,
-                        error: Some(error.to_string()),
+                        error: Some(content_free_format_error(&error)),
                     }),
                 }
             }
@@ -477,10 +535,12 @@ fn run_batch_mine(
             }
             continue;
         }
-        let result = fs::read_to_string(&path)
-            .map_err(|error| format!("could not read '{}': {error}", path.display()))
+        let result = read_text(&path)
+            .map_err(|error| error.to_string())
             .and_then(|json| {
-                Trajectory::from_json(&json).map_err(|error| format!("{}: {error}", path.display()))
+                Trajectory::from_json(&json).map_err(|error| {
+                    format!("{}: {}", path.display(), content_free_format_error(&error))
+                })
             });
         match result {
             Ok(trajectory) => {
@@ -544,20 +604,20 @@ fn run_batch_mine(
 
 fn run_convert(
     input: PathBuf,
+    input_format: ConvertInputFormat,
     output: PathBuf,
     report: Option<PathBuf>,
 ) -> Result<String, CliError> {
     let report_path = report.unwrap_or_else(|| output.with_extension("conversion-report.json"));
-    let input_key = comparable_path(&input);
-    let output_key = comparable_path(&output);
-    let report_key = comparable_path(&report_path);
-    if output_key == report_key || input_key == output_key || input_key == report_key {
-        return Err(CliError::InvalidPath(
-            "convert input, output, and report must be distinct paths".to_owned(),
-        ));
-    }
+    ensure_distinct_paths(
+        &[&input, &output, &report_path],
+        "convert input, output, and report must be distinct paths and identify distinct files",
+    )?;
     let bytes = read_bounded(&input, MAX_GENERIC_LOG_BYTES)?;
-    let conversion = convert_generic_jsonl(&bytes)?;
+    let conversion = match input_format {
+        ConvertInputFormat::Generic => convert_generic_jsonl(&bytes)?,
+        ConvertInputFormat::Chat => convert_chat_jsonl(&bytes)?,
+    };
     let issue_count = conversion.report.issues.len();
     let converted = conversion.report.converted;
     let records = conversion.report.records;
@@ -579,6 +639,51 @@ fn run_convert(
     ))
 }
 
+fn run_validate(input: PathBuf, kind: ValidateKind, jsonl: bool) -> Result<String, CliError> {
+    let text = read_bounded_text(&input, MAX_GENERIC_LOG_BYTES)?;
+    let mut records = 0;
+    let mut errors = 0;
+    let mut check = |line: usize, record: &str| {
+        records += 1;
+        if let Err(message) = validate_record(kind, record) {
+            errors += 1;
+            eprintln!("{}:{line}: {message}", input.display());
+        }
+    };
+    if jsonl {
+        for (index, line) in text.lines().enumerate() {
+            if !line.trim().is_empty() {
+                check(index + 1, line);
+            }
+        }
+        if records == 0 {
+            return Err(CliError::ContentFreeValidation(
+                "validation input contains no records".to_owned(),
+            ));
+        }
+    } else {
+        check(1, &text);
+    }
+    if errors > 0 {
+        return Err(CliError::ValidationFailed { count: errors });
+    }
+    Ok(format!("validated {records} record(s)"))
+}
+
+fn validate_record(kind: ValidateKind, record: &str) -> Result<(), String> {
+    match kind {
+        ValidateKind::Trajectories => Trajectory::from_json(record)
+            .map(|_| ())
+            .map_err(|error| content_free_format_error(&error)),
+        ValidateKind::Forks => DecisionFork::from_json(record)
+            .map(|_| ())
+            .map_err(|error| content_free_format_error(&error)),
+        ValidateKind::Pairs => serde_json::from_str::<PreferencePair>(record)
+            .map(|_| ())
+            .map_err(|error| content_free_json_error(&error)),
+    }
+}
+
 fn run(cli: Cli) -> Result<String, CliError> {
     match cli.command {
         Command::Mine {
@@ -587,9 +692,19 @@ fn run(cli: Cli) -> Result<String, CliError> {
             output,
             ..
         } => {
-            let left = Trajectory::from_json(&read_text(&left)?)?;
-            let right = Trajectory::from_json(&read_text(&right)?)?;
-            let fork = mine_pair(&left, &right)?;
+            ensure_distinct_paths(
+                &[&left, &right, &output],
+                "mine inputs and output must identify distinct files",
+            )?;
+            let left = Trajectory::from_json(&read_text(&left)?).map_err(|error| {
+                CliError::ContentFreeValidation(content_free_format_error(&error))
+            })?;
+            let right = Trajectory::from_json(&read_text(&right)?).map_err(|error| {
+                CliError::ContentFreeValidation(content_free_format_error(&error))
+            })?;
+            let fork = mine_pair(&left, &right).map_err(|error| {
+                CliError::ContentFreeValidation(content_free_mine_error(&error))
+            })?;
             let mut json = serde_json::to_string_pretty(&fork)?;
             json.push('\n');
             write_text(&output, json)?;
@@ -609,11 +724,10 @@ fn run(cli: Cli) -> Result<String, CliError> {
             format,
             output,
         } => {
-            if comparable_path(&input) == comparable_path(&output) {
-                return Err(CliError::InvalidPath(
-                    "export input and output must be distinct paths".to_owned(),
-                ));
-            }
+            ensure_distinct_paths(
+                &[&input, &output],
+                "export input and output must be distinct paths and identify distinct files",
+            )?;
             let forks = if dataset {
                 dedup_forks(&read_bounded_jsonl::<DecisionFork>(
                     &input,
@@ -653,16 +767,23 @@ fn run(cli: Cli) -> Result<String, CliError> {
         }
         Command::Convert {
             input,
+            input_format,
             output,
             report,
-        } => run_convert(input, output, report),
+        } => run_convert(input, input_format, output, report),
+        Command::Validate { input, kind, jsonl } => run_validate(input, kind, jsonl),
         Command::Inspect {
             dataset,
             preferences,
             output,
         } => {
-            let forks: Vec<DecisionFork> = read_jsonl(&dataset)?;
-            let preferences_json: Vec<serde_json::Value> = read_jsonl(&preferences)?;
+            ensure_distinct_paths(
+                &[&dataset, &preferences, &output],
+                "inspect inputs and output must identify distinct files",
+            )?;
+            let forks: Vec<DecisionFork> = read_bounded_jsonl(&dataset, MAX_EXPORT_INPUT_BYTES)?;
+            let preferences_json: Vec<serde_json::Value> =
+                read_bounded_jsonl(&preferences, MAX_EXPORT_INPUT_BYTES)?;
             let report = inspect_dataset(&forks, &preferences_json);
             let issue_count = report.invalid_forks + report.label_leakage.len();
             let mut json = serde_json::to_string_pretty(&report)?;
@@ -762,7 +883,8 @@ mod tests {
         let input = directory.join("input.jsonl");
         fs::write(&input, "\n{}\n  \t\n{\"ok\":true}\n").expect("JSONL with blanks");
 
-        let values: Vec<serde_json::Value> = read_jsonl(&input).expect("read JSONL");
+        let values: Vec<serde_json::Value> =
+            read_bounded_jsonl(&input, MAX_GENERIC_LOG_BYTES).expect("read JSONL");
 
         assert_eq!(values.len(), 2);
         assert_eq!(values[1]["ok"], true);

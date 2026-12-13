@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Accept one leading UTF-8 BOM and CRLF across native document/JSONL readers and both converters; preserve physical line numbers and emit canonical LF-only output.
+- Reject Unix hard-link and same-file collisions by device/inode in addition to canonical paths for mine, convert, export, and inspect input/output/report paths.
+- Make `mine` error strings content-free, including batch file/task/skipped messages; explicit structured lineage fields remain unchanged.
+- Add `validate --kind trajectories|forks|pairs [--jsonl]` with bounded input, per-line content-free errors, and nonzero status for invalid or empty input.
+- Extend inspection reports with per-task attempt counts and success/failure balance, global outcomes, and shortest/longest/total shared-prefix statistics with longest-fork IDs.
+- Add `convert --input-format chat` for the separately documented generic chat-transcript shape with tool-call/result roles, shared bounds, deterministic native output, and loss reporting; no external-format compatibility is claimed.
+- Add an executable getting-started guide covering convert, native JSONL mining, inspection, export, chat conversion, and validation.
+
 - Add `mine --jsonl FILE.jsonl` so the native trajectory JSONL written by `convert` can be mined directly. Records are validated per line and reported as `FILE.jsonl:LINE`; an empty JSONL file is an error. Directory mode still loads only `.json` files, so existing directory inputs behave as before. Existing formats and fork rules are unchanged.
 - Add bounded generic JSONL trajectory conversion with canonical native staging output, content-free per-line loss reports, order-independent conflicting-duplicate rejection, and partial-valid-output reporting; no external log compatibility is claimed.
 

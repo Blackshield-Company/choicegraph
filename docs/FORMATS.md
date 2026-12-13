@@ -2,7 +2,9 @@
 
 Choicegraph currently has two versioned JSON document formats, two training-export JSONL shapes, and a flat CSV summary. Format identifiers and integer versions are mandatory in native documents. Native readers reject unknown fields, malformed enum values, other format identifiers, and unsupported versions. Decision-fork readers accept versions `1` and `2`; other native formats currently use version `1`.
 
-All JSON is UTF-8. Decision-fork output is deterministic pretty JSON followed by one newline. Preference output is one compact JSON object followed by one newline. CLI replacement writes flush and `fsync` a newly created temporary file in the destination directory, rename it over the destination, and then `fsync` the parent directory on Unix. The rename is atomic on the local filesystem and preserves existing destination permissions. Existing symlinks at the final output path component are rejected rather than followed or replaced; symlinked parent directories are followed. Temporary paths cannot name another directory. A failure before rename preserves the old destination; a directory-synchronization failure can be reported after the new destination is visible. These guarantees do not make a batch report and dataset one atomic transaction: the report is published first and deliberately remains available if dataset publication fails. Readers can observe the new report with the old dataset, and a crash between renames can leave that state.
+All JSON is UTF-8. Native document and JSONL readers accept a leading UTF-8 BOM and CRLF line endings. Conversion emits LF-only JSONL without a BOM. Decision-fork output is deterministic pretty JSON followed by one newline. Preference output is one compact JSON object followed by one newline. CLI replacement writes flush and `fsync` a newly created temporary file in the destination directory, rename it over the destination, and then `fsync` the parent directory on Unix. The rename is atomic on the local filesystem and preserves existing destination permissions. Existing symlinks at the final output path component are rejected rather than followed or replaced; symlinked parent directories are followed. Temporary paths cannot name another directory. A failure before rename preserves the old destination; a directory-synchronization failure can be reported after the new destination is visible. These guarantees do not make a batch report and dataset one atomic transaction: the report is published first and deliberately remains available if dataset publication fails. Readers can observe the new report with the old dataset, and a crash between renames can leave that state.
+
+Input, output, and report collision checks use canonical paths and, on Unix, device/inode identity for existing files. Two hard-link names for one file are therefore rejected just like one repeated path. Non-Unix builds retain canonical-path collision checks. Pairwise mining, conversion, export, and inspection check their input/output paths; batch mining also checks its report. CLI native documents and manifests are also bounded to 16 MiB.
 
 ## `choicegraph.trajectory` version 1
 
@@ -192,7 +194,7 @@ The report defaults to the output path with its extension replaced by `.report.j
 
 If mining an entire task group fails, batch mining tries trajectory pairs in deterministic trajectory-ID/source order and uses the first minable pair. Every other attempt is listed in `skipped`; this prevents a third attempt with a duplicate divergence action or an earlier observation divergence from destroying a pair that mined successfully on its own. Direct `mine_trajectories` calls remain all-or-nothing.
 
-Read and parse failures do not prevent other files from being mined. The report is written before dataset serialization and publication, so it remains available if the dataset step fails. Both files use the temporary-file/rename procedure above even when validation fails; the CLI then exits with code 1. Task-level failures, including non-pair groups and duplicate candidates, are reported without emitting a fork for that task.
+Read and parse failures do not prevent other files from being mined. The report is written before dataset serialization and publication, so it remains available if the dataset step fails. Both files use the temporary-file/rename procedure above even when validation fails; the CLI then exits with code 1. Task-level failures, including non-pair groups and duplicate candidates, are reported without emitting a fork for that task. Error strings use fixed parser categories or semantic rules and do not quote record field values. Structured provenance fields such as source paths, task IDs, and trajectory IDs remain in the report for lineage; content-free refers to error text, not removal of those explicit lineage fields.
 
 ## Generic JSONL conversion
 
@@ -221,11 +223,36 @@ Malformed JSON, invalid UTF-8, missing or unknown fields, invalid enum values, b
 
 Successfully converted records gain `format: "choicegraph.trajectory"` and `version: 1`. They are sorted by `(task_id, trajectory_id)` and serialized as one compact native JSON object per line, so record permutations produce identical output and an identical empty issue list. Valid records are still emitted when others fail; the CLI then exits with code 1 after writing both files. The report is published first and survives output publication failure, but report and output publication are separate renames rather than one multi-file transaction. Input, output, and report paths must be distinct. If `--report` is omitted, the output extension is replaced with `.conversion-report.json`. The checked-in [`minimal.jsonl`](../fixtures/logs/minimal.jsonl) is a complete two-record input. `mine --jsonl FILE.jsonl` mines every record in a native trajectory JSONL file. Each line goes through the same trajectory validation as a single JSON document, blank lines are skipped, and the validation report names each record as `FILE.jsonl:LINE`. An invalid line is reported and makes the run exit with code 1, while valid records are still mined. A JSONL file with no records is an error. Native output retains outcome labels and evidence and must not be treated as a leakage-safe training export.
 
+## Generic chat-transcript conversion
+
+`choicegraph convert CHAT.jsonl --input-format chat --output TRAJECTORIES.jsonl --report REPORT.json` accepts a second deliberately small JSONL shape. It is a local field mapping, not compatibility with an external chat, agent-log, or training format:
+
+```json
+{"task_id":"task-1","trajectory_id":"attempt-1","messages":[{"role":"user","content":"Question"},{"role":"assistant","content":"Plan"},{"role":"tool_call","content":"Exact serialized call"},{"role":"tool_result","content":"Exact result"}],"outcome":{"status":"success","verified":true,"evidence":"Producer-supplied evidence"}}
+```
+
+Each record has exactly `task_id`, `trajectory_id`, `messages`, and `outcome`. Every message has exactly `role` and string `content`. Roles map as follows:
+
+| Role | Native step kind |
+| --- | --- |
+| `user` | `observation` |
+| `assistant` | `action` |
+| `tool_call` | `action` |
+| `tool_result` | `observation` |
+
+Message content is preserved exactly; the adapter does not parse tool names, arguments, or results out of that string. Empty message lists are valid native trajectories but cannot be mined without a shared prefix. Native non-blank trajectory-ID and step-content rules apply. Unknown roles or fields, malformed records, blank content, duplicates, and limit violations are explicit per-line losses, not silent repairs. The generic converter's 16 MiB input, 10,000-record, 2 MiB-line, 4,096-step, ID-byte, text-byte, duplicate, ordering, and content-free error rules all apply unchanged. [`chat-minimal.jsonl`](../fixtures/logs/chat-minimal.jsonl) converts to the same native trajectories as [`minimal.jsonl`](../fixtures/logs/minimal.jsonl).
+
+## Standalone validation
+
+`choicegraph validate INPUT --kind trajectories|forks|pairs [--jsonl]` checks one native document or one record per non-blank JSONL line. `trajectories` applies native trajectory format, version, schema, and semantic checks; `forks` applies decision-fork versions 1/2 and every approved fork rule; `pairs` applies the exact preference-pair JSON schema. Pair validation does not replace dataset inspection's hidden-label or evidence-leakage checks.
+
+Input is bounded to 16 MiB and may start with one UTF-8 BOM. Every invalid JSONL line is reported as `PATH:LINE: ERROR`; processing continues so one run reports all line errors. Errors contain fixed parser categories, line/column locations, numeric bounds, or content-free semantic messages, never rejected record values. The command exits 1 after any error, rejects empty JSONL, and otherwise prints the validated record count. Single-document parser failures also exit 1, and argument-parser usage errors exit 2.
+
 ## Dataset inspection reports
 
 `choicegraph inspect FORKS.jsonl PAIRS.jsonl --output REPORT.json` reads decision-fork JSONL and preference-pair JSONL without treating the hidden fork outcomes as exportable fields. It writes `choicegraph.inspection-report` version 1 as deterministic pretty JSON with one trailing newline.
 
-The report contains total, valid, and invalid `forks`; per-task `tasks` counts; `divergence_depths` counts sorted by index; `verified_candidates` and `unverified_candidates`; the number of `preference_pairs`; and sorted `label_leakage` issues. Format/version mismatches and semantic-validation failures count as invalid forks. Blank JSONL lines are skipped. Structural JSON or JSONL errors instead identify the file and original line number and prevent inspection.
+The report contains total, valid, and invalid `forks`; per-task `tasks` entries with `forks`, candidate `attempts`, `successes`, `failures`, and `longest_shared_prefix`; global `outcomes` success/failure balance; `shared_prefix` shortest/longest/total step counts plus sorted `longest_fork_ids`; `divergence_depths` counts sorted by index; `verified_candidates` and `unverified_candidates`; the number of `preference_pairs`; and sorted `label_leakage` issues. Candidate, outcome, and prefix statistics cover every decoded fork, including forks also counted as invalid; an empty dataset has zero prefix statistics. Format/version mismatches and semantic-validation failures count as invalid forks. Blank JSONL lines are skipped. Structural JSON or JSONL errors instead identify the file and original line number and prevent inspection. Inputs are bounded to 16 MiB and cannot collide with the output.
 
 Every preference line must deserialize as the exact preference-pair schema. The leakage check also rejects `candidates`, `hidden_outcome`, `outcome`, `evidence`, `verified`, or `status` object keys at any nesting depth and searches decoded JSON string leaves for non-empty hidden evidence from the fork whose `fork_id` matches that preference. Evidence belonging only to other forks is not considered, and quotes or newlines do not evade detection through JSON escaping. Natural-language occurrences of words such as “success” are not treated as labels by themselves. Invalid forks or leakage issues are recorded in the atomically written report and produce exit code 1; a clean report exits successfully.
 

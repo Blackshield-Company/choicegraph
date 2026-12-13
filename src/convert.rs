@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{FORMAT_VERSION, Outcome, Step, TRAJECTORY_FORMAT, Trajectory};
+use crate::{FORMAT_VERSION, Outcome, Step, StepKind, TRAJECTORY_FORMAT, Trajectory};
 
 pub const MAX_GENERIC_LOG_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_GENERIC_LOG_RECORDS: usize = 10_000;
@@ -19,6 +19,31 @@ struct GenericLogRecord {
     trajectory_id: String,
     steps: Vec<Step>,
     outcome: Outcome,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChatLogRecord {
+    task_id: String,
+    trajectory_id: String,
+    messages: Vec<ChatMessage>,
+    outcome: Outcome,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChatMessage {
+    role: ChatRole,
+    content: String,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ChatRole {
+    User,
+    Assistant,
+    ToolCall,
+    ToolResult,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +80,17 @@ pub enum ConversionError {
 }
 
 pub fn convert_generic_jsonl(input: &[u8]) -> Result<Conversion, ConversionError> {
+    convert_jsonl(input, parse_generic_record)
+}
+
+pub fn convert_chat_jsonl(input: &[u8]) -> Result<Conversion, ConversionError> {
+    convert_jsonl(input, parse_chat_record)
+}
+
+fn convert_jsonl(
+    input: &[u8],
+    parser: fn(&str) -> Result<Trajectory, String>,
+) -> Result<Conversion, ConversionError> {
     if input.len() > MAX_GENERIC_LOG_BYTES {
         return Err(ConversionError::InputTooLarge {
             actual: input.len(),
@@ -62,11 +98,13 @@ pub fn convert_generic_jsonl(input: &[u8]) -> Result<Conversion, ConversionError
         });
     }
     let text = std::str::from_utf8(input).map_err(|_| ConversionError::InvalidUtf8)?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut issues = Vec::new();
     let mut records = 0;
     let mut identities = BTreeMap::<(String, String), Vec<(usize, &str, Trajectory)>>::new();
 
-    for (index, line) in text.split('\n').enumerate() {
+    for (index, raw_line) in text.split('\n').enumerate() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
         if line.trim().is_empty() {
             continue;
         }
@@ -87,20 +125,7 @@ pub fn convert_generic_jsonl(input: &[u8]) -> Result<Conversion, ConversionError
             });
             continue;
         }
-        let converted = serde_json::from_str::<GenericLogRecord>(line)
-            .map_err(|error| {
-                let category = match error.classify() {
-                    serde_json::error::Category::Io => "JSON input/output error",
-                    serde_json::error::Category::Syntax => "invalid JSON syntax",
-                    serde_json::error::Category::Data => {
-                        "record data does not match generic schema"
-                    }
-                    serde_json::error::Category::Eof => "unexpected end of JSON",
-                };
-                format!("{category} at column {}", error.column())
-            })
-            .and_then(convert_record);
-        match converted {
+        match parser(line) {
             Ok(trajectory) => {
                 let identity = (trajectory.task_id.clone(), trajectory.trajectory_id.clone());
                 identities
@@ -150,6 +175,46 @@ pub fn convert_generic_jsonl(input: &[u8]) -> Result<Conversion, ConversionError
         trajectories,
         report,
     })
+}
+
+fn parse_generic_record(line: &str) -> Result<Trajectory, String> {
+    serde_json::from_str::<GenericLogRecord>(line)
+        .map_err(|error| json_error(error, "generic"))
+        .and_then(convert_record)
+}
+
+fn parse_chat_record(line: &str) -> Result<Trajectory, String> {
+    let record = serde_json::from_str::<ChatLogRecord>(line)
+        .map_err(|error| json_error(error, "chat transcript"))?;
+    let steps = record
+        .messages
+        .into_iter()
+        .map(|message| Step {
+            kind: match message.role {
+                ChatRole::User | ChatRole::ToolResult => StepKind::Observation,
+                ChatRole::Assistant | ChatRole::ToolCall => StepKind::Action,
+            },
+            content: message.content,
+        })
+        .collect();
+    convert_record(GenericLogRecord {
+        task_id: record.task_id,
+        trajectory_id: record.trajectory_id,
+        steps,
+        outcome: record.outcome,
+    })
+}
+
+fn json_error(error: serde_json::Error, schema: &str) -> String {
+    let category = match error.classify() {
+        serde_json::error::Category::Io => "JSON input/output error".to_owned(),
+        serde_json::error::Category::Syntax => "invalid JSON syntax".to_owned(),
+        serde_json::error::Category::Data => {
+            format!("record data does not match {schema} schema")
+        }
+        serde_json::error::Category::Eof => "unexpected end of JSON".to_owned(),
+    };
+    format!("{category} at column {}", error.column())
 }
 
 fn convert_record(record: GenericLogRecord) -> Result<Trajectory, String> {

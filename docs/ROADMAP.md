@@ -14,6 +14,8 @@ Choicegraph is an experimental scaffold. The roadmap prioritizes trustworthy dat
 ## Next: ingestion and verification
 
 - [x] Add a bounded generic JSONL-to-native trajectory converter with deterministic output and explicit per-line loss reporting.
+- [x] Add a separately documented generic chat-transcript adapter with tool-call/result roles and the same bounds and loss reporting; no external-format compatibility is claimed.
+- [x] Add standalone content-free validation for trajectory, fork, and preference-pair documents/JSONL, BOM/CRLF tolerance, and Unix hard-link collision checks.
 - Define an OpenShield ingestion adapter outside the core miner, with explicit field mappings and loss reporting.
 - Add AgentBench-backed outcome verification so `verified` and `evidence` come from reproducible benchmark results.
 - [x] Add batch directory/manifest mining, stable source references, and validation reports.

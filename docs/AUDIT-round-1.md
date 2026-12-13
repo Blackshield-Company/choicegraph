@@ -46,8 +46,8 @@ Round 2 review disposition:
 - Fixed #5: single-fork and dataset exports reject input/output path collisions before reading or writing, with input-preservation regressions.
 - Fixed #7: output-safety documentation limits symlink rejection to the final path component and explicitly permits symlinked parents.
 - Fixed #9: oversize conversion errors now say the input exceeds the maximum rather than presenting the bounded-read length as its actual size.
-- Deferred #6: hard-link identity comparison for output collisions remains unimplemented; canonical paths and symlinks are still checked.
+- Fixed #6 in round 3: existing-file identity comparison now includes Unix device/inode hard-link detection for input/output/report collisions, alongside canonical paths and symlinks.
 - Deferred #8: chat messages retain the documented direct step-to-role mapping and may not alternate roles; no trainer compatibility is claimed.
-- Deferred #10: additional exact-limit, CRLF, oversized-conversion CLI, and invalid-later-dataset-fork test coverage remains future hardening. Existing tests cover malformed datasets without output and export self-overwrite refusal.
+- Partially fixed #10 in round 3: exact-limit, CRLF/BOM, oversized-conversion CLI, and invalid-later-dataset-fork coverage is retained or added; any broader decoder matrix remains future hardening. Existing tests cover malformed datasets without output and export self-overwrite refusal.
 
 - Superseded: converted native JSONL is no longer staging-only; `mine --jsonl` reads it.
